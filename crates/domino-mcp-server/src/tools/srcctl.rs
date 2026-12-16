@@ -10,8 +10,9 @@ pub fn register(r: &mut Registry) {
          ordinary files for version control: manifest.json plus design/<Forms|Views|Code/ScriptLibraries|...>/. \
          Forms, views, agents and other elements whose code lives in their design are one normalized Designer DXL \
          file; script libraries, XPages, custom controls, style sheets, file resources and themes are their source \
-         file (.lss, .js, .jss, .xsp, .xsp-config, .css, ...) plus a lossless .metadata.dxl; images, icons and other \
-         elements are lossless raw DXL. Output is deterministic: note info, update history, signatures, compiled \
+         file (.lss, .js, .jss, .xsp, .xsp-config, .css, ...; LotusScript as Designer shows it, without section \
+         markers); images, icons and other elements are raw DXL. Element files hold only content: each directory's \
+         metadata.dxl holds the elements' names, aliases, UNIDs, flags and other items. Output is deterministic: note info, update history, signatures, compiled \
          object code and agent run data are left out, files are written only when their bytes change, and a full \
          export removes only files the previous manifest listed. design_types or elements export a subset and merge \
          the manifest. Does not change the database and never runs Git. The layout is modeled on, but not \

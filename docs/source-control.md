@@ -17,31 +17,68 @@ and Designer cannot open it as one.
 <output_dir>/
   manifest.json
   design/
-    Forms/                        Main Topic.dxl
-    Views/                        All Documents.dxl
+    Forms/                        Main Topic.dxl, metadata.dxl
+    Views/                        All Documents.dxl, metadata.dxl
     Folders/
     Pages/
     Framesets/
-    XPages/                       home.xsp, home.xsp.metadata.dxl
-    CustomControls/               banner.xsp, banner.xsp-config, banner.xsp.metadata.dxl
+    XPages/                       home.xsp, metadata.dxl
+    CustomControls/               banner.xsp, banner.xsp-config, metadata.dxl
     SharedElements/Subforms/
     SharedElements/Fields/
     SharedElements/Columns/
     SharedElements/Outlines/
     SharedElements/Navigators/
-    Code/Agents/                  Nightly.dxl
-    Code/ScriptLibraries/         Utils.lss, Utils.lss.metadata.dxl, client.js, server.jss
+    Code/Agents/                  Nightly.dxl, metadata.dxl
+    Code/ScriptLibraries/         Utils.lss, client.js, server.jss, metadata.dxl
     Code/Actions/
     Code/DatabaseScript/
     Code/WebServices/
     Resources/Files/
     Resources/Images/
-    Resources/StyleSheets/        site.css, site.css.metadata.dxl
+    Resources/StyleSheets/        site.css, metadata.dxl
     Resources/Themes/
     Resources/Applets/
-    AppProperties/                Icon.dxl, About Database.dxl, Using Database.dxl
+    AppProperties/                Icon.dxl, About Database.dxl, Using Database.dxl, metadata.dxl
     Other/
 ```
+
+## Element files and metadata.dxl
+
+Element files hold only content. Everything else about an element goes into the `metadata.dxl`
+of its directory: one file per directory, with one `<element file='...'>` entry per element. An
+entry holds
+- the root element of the element's DXL with its attributes (name, alias, comment, flags, ...),
+- its note info (UNID and creation time),
+- the items that are not content (for example `$$ScriptName` or `OriginalModTime` on a form, or
+  every item of a script library apart from its source), and
+- for LotusScript libraries, the hints that restore Designer's section markers (see below).
+
+A form file therefore starts with `<form>` and holds the form's events, actions and body. Its
+name, alias and UNID are in `Forms/metadata.dxl`:
+
+```xml
+<element file='Contact.dxl'>
+<form name='Contact' alias='contact' publicaccess='false'>
+<noteinfo unid='BD845795947455B4C1258ECF00534709'>...</noteinfo><item name='$$ScriptName' ...>...</item></form>
+</element>
+```
+
+Attributes written on the root element of an element file (`<form name='Other'>`) override
+those in its entry.
+
+**LotusScript as Designer shows it.** Designer stores a LotusScript library with a
+`'++LotusScript Development Environment:...` marker line before each section, a generated
+`(Forward)` section of `Declare` statements, and a NUL terminator. The `.lss` file has none of
+these: it is the code as Designer's editor shows it. Markers and forward declarations are
+regenerated on import. The few marker details that cannot be derived from the code (the
+section flags Designer chose, and where `(Options)` ends when it holds more than `Option` and
+`Use` statements) are kept in the library's metadata entry as a `<markers>` element. A library
+that was never saved by Designer has no markers and is stored as it is.
+
+Splitting is exact: an element's file and its entry join back into the very text the export
+produced, and the content hash covers that text. An element that cannot be split exactly is
+reported as unreadable rather than stored differently.
 
 ## Representations
 
@@ -49,16 +86,17 @@ Each element is stored in one of three ways. The manifest records which.
 
 | Representation | Used for | Files |
 |---|---|---|
-| `designer_dxl` | forms, subforms, pages, framesets, views, folders, navigators, outlines, shared fields, columns and actions, agents | One normalized Designer-format DXL file. This is the editable source: field definitions, formulas, LotusScript and JavaScript events are readable markup. |
-| `source_with_metadata` | LotusScript, JavaScript and server JavaScript libraries, the database script, XPages, custom controls, XSP properties, style sheets, file resources, themes, Java resources | The source in its natural form (`.lss`, `.js`, `.jss`, `.xsp`, `.xsp-config`, `.css`, `.properties`, ...; binary files keep their own extension) plus `<source file>.metadata.dxl`: a lossless raw-note DXL of everything else, in which the source items hold empty placeholders. |
-| `raw_dxl` | everything else: image resources, the icon, About and Using documents, Java libraries, web services, ... | One lossless raw-note DXL file. |
+| `designer_dxl` | forms, subforms, pages, framesets, views, folders, navigators, outlines, shared fields, columns and actions, agents | One normalized Designer-format DXL file with the element's content: field definitions, formulas, LotusScript and JavaScript events as readable markup. |
+| `source_with_metadata` | LotusScript, JavaScript and server JavaScript libraries, the database script, XPages, custom controls, XSP properties, style sheets, file resources, themes, Java resources | The source in its natural form (`.lss`, `.js`, `.jss`, `.xsp`, `.xsp-config`, `.css`, `.properties`, ...; binary files keep their own extension). |
+| `raw_dxl` | everything else: image resources, the icon, About and Using documents, Java libraries, web services, ... | One raw-note DXL file with the element's items. |
 
 File names are the element names with characters that Windows or POSIX reject (`<>:"/\|?*`,
 control characters, trailing dots and spaces) and `%` written as `%XX`. Reserved device names
 (`CON`, `NUL`, `COM1`, ...) get their first character encoded. When two elements of a type would
 get the same file name (names are compared case-insensitively), the later one gets `~` and the
 first 8 characters of its UNID before the extension. Names are assigned over the whole design,
-in a fixed order, so they do not depend on which elements are exported.
+in a fixed order, so they do not depend on which elements are exported. No element file is
+called `metadata.dxl`: an element of that name gets the `~` suffix.
 
 ## Manifest
 
@@ -80,7 +118,6 @@ in a fixed order, so they do not depend on which elements are exported.
       "unid": "1FCAE4E38E5AE917852564D00067BA26",
       "representation": "source_with_metadata",
       "source_filename": "design/Code/ScriptLibraries/Utils.lss",
-      "metadata_filename": "design/Code/ScriptLibraries/Utils.lss.metadata.dxl",
       "units": [
         { "unit": "source", "file": "design/Code/ScriptLibraries/Utils.lss", "language": "lotusscript", "encoding": "text", "line_ending": "lf" }
       ],
@@ -92,8 +129,9 @@ in a fixed order, so they do not depend on which elements are exported.
 
 Notes on the fields:
 
-- **`content_hash`** is the SHA-256 of the element's file contents at export time, keyed by role
-  (`dxl`, `metadata`, `source:<unit>`) rather than by file name.
+- **`content_hash`** is the SHA-256 of the element's contents at export time (its files joined
+  with its metadata entry), keyed by role (`dxl`, `metadata`, `source:<unit>`) rather than by
+  file name.
 - **`line_ending`** records the line endings the source had in the database, so that import
   restores them even if a Git client converted them.
 - **`partial`** is set when only selective exports (`design_types` or `elements`) were made into
@@ -166,8 +204,8 @@ Elements are matched by UNID. The icon, About and Using documents are matched by
   a new database. For Designer DXL, items the format cannot carry (field placeholders, `$ACTIONS`,
   `$Fonts`) are kept from the previous version when an element is updated.
 - **Source files** (`source_with_metadata`) are written into their native items. Text gets its
-  recorded line endings. The metadata DXL is imported first only when it changed or the element is
-  new. LotusScript is compiled (`compile_lotusscript`, default true). A library that does not
+  recorded line endings. The metadata entry is imported first only when it changed or the element
+  is new. LotusScript is compiled (`compile_lotusscript`, default true). A library that does not
   compile is saved anyway, so the database holds the files' source, and the compile errors are
   reported.
 - **Snapshots** are taken of elements before they are replaced (`snapshot`, default

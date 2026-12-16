@@ -7,6 +7,7 @@ pub mod analysis;
 pub mod application;
 pub mod database;
 pub mod design;
+pub mod dirmeta;
 pub mod project;
 pub mod resource;
 pub mod document;

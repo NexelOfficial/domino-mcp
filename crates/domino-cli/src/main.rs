@@ -139,7 +139,12 @@ fn main() -> ExitCode {
         }
         Command::Project { command } => {
             // info: progress of long exports and comparisons (large or remote designs).
-            init_logging(&loaded.logging, cli.log_level.as_deref().or(Some("warn,domino_core::ops::srcctl=info,domino_core::ops::project=info")));
+            let level = cli.log_level.as_deref().unwrap_or("warn,domino_core::ops::srcctl=info,domino_core::ops::project=info");
+            if loaded.logging.file.is_none() && !loaded.logging.format.eq_ignore_ascii_case("json") {
+                project::init_logging(level);
+            } else {
+                init_logging(&loaded.logging, Some(level));
+            }
             project::run(loaded, command)
         }
         Command::Docs { out } => {

@@ -8,7 +8,9 @@ in Domino Designer back into the files.
 A project is a directory with a `domino-project.toml`. That file names the database, says which
 directory holds which design types, and sets how syncing works. The files use the
 [source-control format](source-control.md): normalized DXL for forms, views and agents, and plain
-source files (`.lss`, `.js`, `.css`, `.xsp`, ...) for code and resources.
+source files (`.lss`, `.js`, `.css`, `.xsp`, ...) for code and resources. Element files hold only
+content; names, aliases, UNIDs and other metadata are in one `metadata.dxl` per directory, and
+LotusScript reads as it does in Designer.
 
 domino-mcp never runs Git. It reads and writes files; you commit them.
 
@@ -30,11 +32,12 @@ my-app/
   .gitattributes            stops Git from converting line endings: commit it
   .domino/                  local sync state: ignores itself, never commit it
   src/
-    Forms/Contact.dxl
+    Forms/Contact.dxl                         the form's content: <form> events, actions, body </form>
+    Forms/metadata.dxl                        names, aliases, UNIDs, ... of the forms
     Views/Contacts.dxl
-    Code/Agents/Count Contacts.dxl
-    Code/ScriptLibraries/ContactUtils.lss
-    Code/ScriptLibraries/ContactUtils.lss.metadata.dxl
+    Views/metadata.dxl
+    Code/ScriptLibraries/ContactUtils.lss     the library as Designer shows it
+    Code/ScriptLibraries/metadata.dxl
     Resources/StyleSheets/site.css
     ...
 ```
@@ -92,7 +95,8 @@ Drop a file into a layout directory and the next push creates the element:
 
 | File | Becomes |
 |---|---|
-| `.dxl` with one design element (any type) | that element. If it names a UNID the database does not use, the element keeps that UNID. |
+| `.dxl` holding the content of one element (`<form>...</form>`, `<view>...</view>`, ...) | that element, named after the file (or the root element's `name` attribute) |
+| `.dxl` that is a whole DXL document (from Designer or another export) | that element. If it names a UNID the database does not use, the element keeps that UNID. |
 | `.lss` in a directory holding `script_library` | a LotusScript library named after the file, compiled |
 | `.js` / `.jss` in a directory holding JavaScript libraries | a client / server JavaScript library |
 | `.css` | a style sheet (or a file resource where there are no style sheets) |
@@ -110,6 +114,54 @@ directly inside a layout directory are considered, not files in subdirectories.
 If the database already has an element with the same name that the manifest does not list, the
 new file is skipped: pull first, or rename the file.
 
+## Renaming and deleting
+
+**Renaming a file renames the element.** Rename `Forms/Contact.dxl` to `Forms/Person.dxl` (in
+your editor, or with `git mv`) and sync: form `Contact` becomes `Person`. It keeps its UNID, so
+links, replication and other databases' copies keep working, and its metadata entry moves with
+it. The new name follows the old one's convention: a library `util.js` whose file was `util.js`
+becomes `helpers.js`, a library `util` stored as `util.js` becomes `helpers`.
+
+When the renamed file's content is unchanged, sync renames without asking. When the file was
+also edited, a new file and a removed one could be a rename or a deletion plus a new element, so
+sync asks, with the candidates most similar first:
+
+```text
+? Views/People.dxl is new. Was an element renamed?
+❯ ~ rename   'Contacts' → Views/People.dxl  (Views/Contacts.dxl, 83% similar)
+  + create   a new element from Views/People.dxl
+    skip     decide later
+```
+
+Choose with the arrow keys and Enter. Choosing create leaves the old element without files, so
+you are then asked whether to delete or restore it.
+
+**Deleting a file asks too.** Without `delete = true`, a removed file is not deleted from the
+database silently:
+
+```text
+? The file of script_library 'Fresh' was removed (Code/ScriptLibraries/Fresh.lss).
+❯ × delete   remove script_library 'Fresh' from the database
+  ↺ restore  write Code/ScriptLibraries/Fresh.lss again from the database
+    skip     decide later
+```
+
+An element deleted in the database (pull) is asked about the same way: remove its files, or
+re-create it from them.
+
+The command line asks in a terminal. Elsewhere (`--no-input`, scripts, CI, MCP clients) the
+elements are skipped and the result lists them as `questions`. Answer them in the next sync:
+
+| Command line | `project_sync` decision |
+|---|---|
+| `--rename "Views/Contacts.dxl=Views/People.dxl"` | `{"decision": "rename", "from": "Views/Contacts.dxl", "to": "Views/People.dxl"}` |
+| `--new "Views/People.dxl"` | `{"decision": "create", "file": "Views/People.dxl"}` |
+| `--delete-file "Code/ScriptLibraries/Fresh.lss"` | `{"decision": "delete", "file": "Code/ScriptLibraries/Fresh.lss"}` |
+| `--restore "Code/ScriptLibraries/Fresh.lss"` | `{"decision": "restore", "file": "Code/ScriptLibraries/Fresh.lss"}` |
+
+Files are relative to the source root. `delete = true` (or `--delete`) still deletes removed
+elements without asking.
+
 ## How sync decides
 
 Each element is compared three ways: the files now, the database now, and the hash the element
@@ -124,13 +176,16 @@ database has no state yet, the hashes in the committed manifest are used.
 | `only_in_files` | in the manifest, not in the database | create | skip | create |
 | `new_file` | a file the manifest does not list | create | skip | create |
 | `deleted_in_files` | files removed, database unchanged | delete ² | skip ¹ | delete ² |
+| `renamed` | files removed, and a new file is the same element | rename | skip | rename |
 | `modified_in_database` | changed in the database only | skip ³ | export | export |
 | `only_in_database` | in the database, not in the files | skip | export | export |
 | `deleted_in_database` | synced before, now gone from the database | skip ³ | remove files ² | remove files ² |
 | `conflict` | changed on both sides | by `conflicts` | by `conflicts` | by `conflicts` |
 
 1. With `conflicts = "database"` the database's version is written over the files.
-2. Only with `delete = true`. Without it the element is reported and skipped.
+2. Only with `delete = true`, or when you answer `delete` (see
+   [Renaming and deleting](#renaming-and-deleting)). Otherwise the element is skipped and asked
+   about.
 3. With `conflicts = "files"` the files are imported over the database's version.
 
 `conflicts` is `skip` (report it, the default), `files` (the files win) or `database` (the
@@ -143,8 +198,9 @@ which is stable from then on.
 
 Other details:
 
-- **Order.** Script libraries are imported first, then shared fields, subforms and actions, then
-  the rest, so that code that `Use`s a library compiles.
+- **Order.** Script libraries are imported first, each after the libraries it `Use`s, then
+  shared fields, subforms and actions, then the rest, so that code that `Use`s a library
+  compiles.
 - **Snapshots.** Elements are snapshotted before they are replaced or deleted
   (`sync.snapshot`, default `snapshots.enabled`), and `design_restore` brings them back.
 - **Signing.** DXL import does not keep signatures. Set `sync.sign = true` to sign imported
@@ -198,10 +254,11 @@ Domino Designer land in the files. Stop with Ctrl-C.
   element identities. The manifest keeps the database it was first written for, so syncing with
   your own copy does not change it.
 - **After `git pull` or a branch switch,** run `project sync` (or keep `--watch` running) to
-  bring the database up to date. Files that others deleted are only deleted from your database
-  with `--delete` (or `sync.delete = true`).
+  bring the database up to date. Files that others renamed rename your elements. Files that
+  others deleted are deleted from your database when you answer `delete` (or with `--delete`).
 - **Reviewing changes.** Forms and views are normalized DXL, so diffs are readable and stable:
-  volatile data (modification times, signatures, compiled code) is left out.
+  volatile data (modification times, signatures, compiled code) is left out, and metadata
+  changes (a new alias, a changed flag) show up in `metadata.dxl`, apart from content changes.
 - **Hooks.** To sync after every checkout or merge, add a Git hook, for example
   `.git/hooks/post-merge`:
 
@@ -215,7 +272,8 @@ Domino Designer land in the files. Stop with Ctrl-C.
 ```text
 domino-mcp project init [DIR] --database <PATH> [--name N] [--source-root src] [--overwrite] [--no-export] [--json]
 domino-mcp project status [--project P] [--direction D] [--conflicts C] [--diffs] [--json]
-domino-mcp project sync   [--project P] [--direction D] [--conflicts C] [--delete|--no-delete] [--dry-run] [--watch] [--json]
+domino-mcp project sync   [--project P] [--direction D] [--conflicts C] [--delete|--no-delete] [--dry-run] [--watch]
+                          [--rename OLD=NEW] [--new FILE] [--delete-file FILE] [--restore FILE] [--no-input] [--json]
 ```
 
 `--project` takes the project file or its directory (default: the current directory). The

@@ -145,7 +145,7 @@ Usage: domino-mcp project [OPTIONS] <COMMAND>
 Commands:
   init    Create domino-project.toml for a database and export its design into the project
   status  Show what a sync would do, without writing
-  sync    Sync the project with its database; --watch keeps syncing as files change
+  sync    Sync the project with its database; --watch keeps syncing as files change. In a terminal it asks about renames and deletions it cannot decide
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -237,7 +237,7 @@ Options:
 ## domino-mcp project sync
 
 ```text
-Sync the project with its database; --watch keeps syncing as files change
+Sync the project with its database; --watch keeps syncing as files change. In a terminal it asks about renames and deletions it cannot decide
 
 Usage: domino-mcp project sync [OPTIONS]
 
@@ -268,6 +268,21 @@ Options:
 
   -w, --watch
           Keep running: sync whenever files change (and, for pull/both, the database design)
+
+      --rename <OLD=NEW>
+          Answer: OLD=NEW, the element whose file was OLD was renamed to the new file NEW
+
+      --new <FILE>
+          Answer: this new file is a new element (not a rename)
+
+      --delete-file <FILE>
+          Answer: propagate the deletion of the element of this file
+
+      --restore <FILE>
+          Answer: undo the deletion of the element of this file
+
+      --no-input
+          Never ask; leave undecided renames and deletions for later
 
       --json
           Print JSON results

@@ -7,6 +7,9 @@
 //! - discovery of new files dropped into a mapped directory (a `.dxl` of any element, or a
 //!   `.lss`, `.js`, `.jss`, `.css`, `.xsp`, `.theme`, image or other file resource), which are
 //!   created in the database;
+//! - renames: a new file in the directory of an element whose files were removed is that
+//!   element renamed when its content is unchanged; otherwise the sync asks (see
+//!   [`Question`]) and a [`Decision`] answers. Deletions are asked about the same way;
 //! - per-database sync state (`<state_dir>/sync-state.json`, not meant for version control):
 //!   the hash each element had when it was last in sync with that database. It is the common
 //!   base of the three-way comparison, so a manifest shared through Git works with several
@@ -32,9 +35,10 @@ use crate::error::{DominoError, ErrorCode, Result};
 use crate::{Access, Session};
 
 use super::design::{ImportModeArg, import_at_unid, import_design, open_full, repair_import_artifacts, reread};
+use super::dirmeta;
 use super::srcctl::{
-    self, ChangeStatus, Compared, ElementRef, ExportRequest, ExportTarget, FileDiff, ImportSourceArgs, Layout, Manifest, SourceDatabase, Tree, entry_files, export_into,
-    file_diffs, read_manifest_at, role_hash, safe_join, status_name,
+    self, ChangeStatus, Compared, ElementRef, ExportRequest, ExportTarget, FileDiff, ImportSourceArgs, Layout, Manifest, ManifestEntry, SourceDatabase, Tree,
+    entry_files, export_into, file_diffs, primary_file, read_entry_files_as, read_manifest_at, role_hash, safe_join, status_name,
 };
 
 /// The `.gitattributes` lines `project_init` adds to the project directory: files are compared
@@ -475,8 +479,9 @@ pub fn decode_name(s: &str) -> String {
 
 #[derive(Debug, Clone)]
 enum NewKind {
-    /// A DXL file of one design element; the UNID it names, if any.
-    Dxl { unid: Option<String> },
+    /// A DXL file of one design element: a whole DXL document (with the UNID it names, if any),
+    /// or an element file holding only the content of a `<tag>` element.
+    Dxl { unid: Option<String>, tag: Option<String> },
     /// A source or resource file.
     Source { companion: Option<String> },
 }
@@ -561,8 +566,7 @@ fn discover(root: &Path, layout: &Layout, manifest: &Manifest, only: Option<&Has
             if n.starts_with('.') || known.contains(&rel.to_lowercase()) || only.is_some_and(|o| !o.contains(&rel.to_lowercase())) {
                 continue;
             }
-            if l.ends_with(".metadata.dxl") {
-                ignored.push(IgnoredFile { file: rel, reason: "a metadata file that no manifest entry lists".into() });
+            if l == dirmeta::META_FILE {
                 continue;
             }
             if l.ends_with(".xsp-config") {
@@ -573,7 +577,27 @@ fn discover(root: &Path, layout: &Layout, manifest: &Manifest, only: Option<&Has
                 continue;
             }
             if l.ends_with(".dxl") {
-                let parsed = std::fs::read_to_string(root.join(&dir).join(n)).map_err(|e| e.to_string()).and_then(|t| dxl::elements(&t).map_err(|e| e.message));
+                let text = std::fs::read_to_string(root.join(&dir).join(n)).map_err(|e| e.to_string());
+                if let Some(t) = text.as_ref().ok().filter(|t| !dirmeta::is_whole_dxl(t)) {
+                    // An element file: the content of one element, named after the file unless
+                    // its root element has a name attribute.
+                    match roxmltree::Document::parse(t.trim_start_matches('\u{feff}')) {
+                        Ok(doc) => {
+                            let root_el = doc.root_element();
+                            let tag = root_el.tag_name().name().to_string();
+                            match dxl_type(&tag).filter(|t| types.contains(t)) {
+                                Some(t) => {
+                                    let name = root_el.attribute("name").map(str::to_string).unwrap_or_else(|| decode_name(&n[..n.len() - 4]));
+                                    found.push(NewFile { file: rel, design_type: t, name, kind: NewKind::Dxl { unid: None, tag: Some(tag) } });
+                                }
+                                None => ignored.push(IgnoredFile { file: rel, reason: format!("<{tag}> is not a design element this directory holds") }),
+                            }
+                        }
+                        Err(e) => ignored.push(IgnoredFile { file: rel, reason: format!("not well-formed XML: {e}") }),
+                    }
+                    continue;
+                }
+                let parsed = text.and_then(|t| dxl::elements(&t).map_err(|e| e.message));
                 match parsed {
                     Ok(els) => {
                         let designs: Vec<_> = els.iter().filter(|e| e.kind == "design").collect();
@@ -584,7 +608,7 @@ fn discover(root: &Path, layout: &Layout, manifest: &Manifest, only: Option<&Has
                         let d = designs[0];
                         let t = dxl_type(&d.tag).filter(|t| types.contains(t)).unwrap_or(types[0]);
                         let name = d.name.clone().unwrap_or_else(|| decode_name(&n[..n.len() - 4]));
-                        found.push(NewFile { file: rel, design_type: t, name, kind: NewKind::Dxl { unid: d.unid.clone() } });
+                        found.push(NewFile { file: rel, design_type: t, name, kind: NewKind::Dxl { unid: d.unid.clone(), tag: None } });
                     }
                     Err(e) => ignored.push(IgnoredFile { file: rel, reason: format!("not valid DXL: {e}") }),
                 }
@@ -617,8 +641,11 @@ fn create_new(s: &mut Session, db: &Database, p: &LoadedProject, compile_ls: boo
     let text = || String::from_utf8(bytes.clone()).map_err(|_| DominoError::invalid(format!("{} is not UTF-8 text", f.file)));
     let mut messages = Vec::new();
     match &f.kind {
-        NewKind::Dxl { unid } => {
-            let t = text()?;
+        NewKind::Dxl { unid, tag } => {
+            let t = match tag {
+                Some(tag) => dirmeta::join(Some(&text()?), &dirmeta::new_shell(tag, &f.name)).map_err(|e| DominoError::invalid(format!("{}: {}", f.file, e.message)))?,
+                None => text()?,
+            };
             let e = match unid {
                 Some(u) => {
                     let r = import_at_unid(s, db, &p.database_path, u, &t, compile_ls, Some(false), false, "project_sync")?;
@@ -722,6 +749,56 @@ pub struct SyncArgs {
     /// elements they belong to. Used by watch mode; empty: the whole project.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// Answers to the questions of an earlier sync or status (see `questions`).
+    #[serde(default)]
+    pub decisions: Vec<Decision>,
+}
+
+/// An answer to a [`Question`]. Files are relative to the source root (or absolute).
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Decision {
+    /// The new file `to` is the element whose file was `from`, renamed: it keeps its UNID and
+    /// takes the name of the new file.
+    Rename { from: String, to: String },
+    /// The new file is a new element.
+    Create { file: String },
+    /// Propagate the deletion of the element whose file is `file`: delete it from the database
+    /// (its files were removed) or remove its files (it was deleted in the database).
+    Delete { file: String },
+    /// Undo the deletion: restore the files from the database, or re-create the element in the
+    /// database from the files.
+    Restore { file: String },
+}
+
+/// Something only the user can decide; answered with a [`Decision`] in the next sync.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct Question {
+    /// rename_or_create: a new file may be an element whose file was renamed (decide rename or
+    /// create); delete_or_restore: an element was deleted on one side (decide delete or
+    /// restore).
+    pub kind: String,
+    /// The new file (rename_or_create) or the deleted element's file (delete_or_restore).
+    pub file: String,
+    /// delete_or_restore: the element.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element: Option<ElementRef>,
+    /// delete_or_restore: where the element was deleted: files or database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_in: Option<String>,
+    /// rename_or_create: the elements whose files were removed from the same directory, most
+    /// similar first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<RenameCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct RenameCandidate {
+    /// The element's previous file.
+    pub file: String,
+    pub element: ElementRef,
+    /// Similarity of the new file's content to the element's (0 to 1; 1: only renamed).
+    pub similarity: f64,
 }
 
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -736,6 +813,9 @@ pub struct StatusArgs {
     /// Include unified diffs (database → files) of the elements to import or export.
     #[serde(default)]
     pub include_diffs: bool,
+    /// Answers to questions, to see the plan they lead to.
+    #[serde(default)]
+    pub decisions: Vec<Decision>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -744,13 +824,13 @@ pub struct SyncAction {
     pub element: ElementRef,
     /// The comparison status, or `new_file` for a file no manifest entry lists.
     pub status: String,
-    /// import (files → database), create (new file), export (database → files), delete
-    /// (from the database), remove_files, forget (gone from both: drop the manifest entry),
-    /// move (files relocated to the layout) or skip.
+    /// import (files → database), create (new file), rename (a renamed file: the element takes
+    /// its name), export (database → files), delete (from the database), remove_files, forget
+    /// (gone from both: drop the manifest entry), move (files relocated to the layout) or skip.
     pub action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// The file the element was found in (new files).
+    /// The file the element was found in (new files, renames).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// done, failed or not_attempted (absent in a dry run).
@@ -784,6 +864,10 @@ pub struct SyncResult {
     pub by_status: BTreeMap<String, usize>,
     /// Everything that was (or would be) done or skipped; unchanged elements are only counted.
     pub actions: Vec<SyncAction>,
+    /// Decisions the sync needs (the elements concerned were skipped): answer them with
+    /// `decisions` in the next sync.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ignored_files: Vec<IgnoredFile>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -805,6 +889,7 @@ enum Act {
     RemoveFiles,
     Forget,
     Move,
+    Rename,
     Skip,
 }
 
@@ -818,6 +903,7 @@ impl Act {
             Act::RemoveFiles => "remove_files",
             Act::Forget => "forget",
             Act::Move => "move",
+            Act::Rename => "rename",
             Act::Skip => "skip",
         }
     }
@@ -877,6 +963,35 @@ fn record_unchanged(dbst: &mut DbState, compared: &[Compared]) {
     }
 }
 
+/// The LotusScript libraries a source `Use`s.
+fn uses(source: &str) -> Vec<String> {
+    static USE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"(?im)^\s*use\s+"([^"]+)""#).unwrap());
+    USE.captures_iter(source).map(|c| c[1].to_lowercase()).collect()
+}
+
+/// How deep each library is in the `Use` graph of `libs` (name → used names, lower case): a
+/// library comes after the ones it uses.
+fn use_depths(libs: &HashMap<String, Vec<String>>) -> HashMap<String, usize> {
+    fn depth(n: &str, libs: &HashMap<String, Vec<String>>, memo: &mut HashMap<String, usize>, path: &mut Vec<String>) -> usize {
+        if let Some(d) = memo.get(n) {
+            return *d;
+        }
+        if path.iter().any(|p| p == n) {
+            return 0; // a cycle: the compiler reports it
+        }
+        path.push(n.to_string());
+        let d = libs.get(n).map_or(0, |u| u.iter().filter(|x| libs.contains_key(*x)).map(|x| depth(x, libs, memo, path) + 1).max().unwrap_or(0));
+        path.pop();
+        memo.insert(n.to_string(), d);
+        d
+    }
+    let mut memo = HashMap::new();
+    for n in libs.keys() {
+        depth(n, libs, &mut memo, &mut Vec::new());
+    }
+    memo
+}
+
 fn import_rank(t: Option<DesignType>) -> usize {
     match t {
         Some(DesignType::ScriptLibrary | DesignType::JavaLibrary) => 0,
@@ -884,6 +999,75 @@ fn import_rank(t: Option<DesignType>) -> usize {
         Some(DesignType::SharedField | DesignType::SharedColumn | DesignType::SharedAction | DesignType::Subform) => 2,
         _ => 3,
     }
+}
+
+/// A new file that may be an element whose files were removed, renamed.
+struct RenamePair {
+    /// The compared element.
+    ci: usize,
+    /// The new file.
+    k: usize,
+    /// The element's manifest entry with its files at the new file's name.
+    entry: ManifestEntry,
+    /// The new file joined with the element's metadata entry.
+    files: Vec<(String, String, Vec<u8>)>,
+    similarity: f64,
+    /// The new file holds exactly the element's content: only its name changed.
+    exact: bool,
+}
+
+fn file_stem(name: &str) -> &str {
+    name.rsplit_once('.').map_or(name, |(a, _)| a)
+}
+
+/// `m` with its files at `to` (companion files renamed alike).
+fn renamed_entry(m: &ManifestEntry, to: &str) -> Option<ManifestEntry> {
+    let from = primary_file(m)?.to_string();
+    let old_stem = file_stem(dirmeta::dir_and_name(&from).1).to_string();
+    let (dir, new_name) = dirmeta::dir_and_name(to);
+    let new_stem = file_stem(new_name);
+    let rename = |f: &str| -> String {
+        if f.eq_ignore_ascii_case(&from) {
+            return to.to_string();
+        }
+        match dirmeta::dir_and_name(f).1.strip_prefix(old_stem.as_str()) {
+            Some(rest) => format!("{dir}/{new_stem}{rest}"),
+            None => f.to_string(),
+        }
+    };
+    let mut e = m.clone();
+    e.source_filename = e.source_filename.as_deref().map(rename);
+    e.metadata_filename = e.metadata_filename.as_deref().map(rename);
+    for u in &mut e.units {
+        u.file = rename(&u.file);
+    }
+    Some(e)
+}
+
+/// The name a renamed element takes from its new file, following how its old file was named
+/// (with or without the extension).
+fn rename_target(m: &ManifestEntry, f: &NewFile) -> String {
+    let old = primary_file(m).map(|p| dirmeta::dir_and_name(p).1).unwrap_or_default();
+    let new = dirmeta::dir_and_name(&f.file).1;
+    if decode_name(old) == m.name {
+        decode_name(new)
+    } else if decode_name(file_stem(old)) == m.name {
+        decode_name(file_stem(new))
+    } else {
+        f.name.clone()
+    }
+}
+
+/// How alike two elements' main files are (0 to 1).
+fn similarity(a: &[(String, String, Vec<u8>)], b: &[(String, String, Vec<u8>)]) -> f64 {
+    let (Some(x), Some(y)) = (a.first(), b.first()) else { return 0.0 };
+    let r = similar::TextDiff::from_lines(&String::from_utf8_lossy(&x.2), &String::from_utf8_lossy(&y.2)).ratio() as f64;
+    (r * 100.0).round() / 100.0
+}
+
+/// The files of the element were removed while it is still in the database.
+fn files_removed(root: &Path, c: &Compared) -> bool {
+    c.files.is_empty() && matches!(c.status, ChangeStatus::DeletedInFiles | ChangeStatus::Conflict) && c.entry.as_ref().is_some_and(|m| srcctl::all_files_missing(root, m))
 }
 
 fn empty_manifest(db: &Database, database_path: &str) -> Result<Manifest> {
@@ -913,7 +1097,7 @@ fn check_paths(s: &Session, p: &LoadedProject) -> Result<()> {
 }
 
 pub fn status(s: &mut Session, a: StatusArgs) -> Result<SyncResult> {
-    sync(s, SyncArgs { project_path: a.project_path, direction: a.direction, conflicts: a.conflicts, delete: None, dry_run: true, include_diffs: a.include_diffs, paths: vec![] })
+    sync(s, SyncArgs { project_path: a.project_path, direction: a.direction, conflicts: a.conflicts, delete: None, dry_run: true, include_diffs: a.include_diffs, paths: vec![], decisions: a.decisions })
 }
 
 pub fn sync(s: &mut Session, a: SyncArgs) -> Result<SyncResult> {
@@ -974,13 +1158,126 @@ fn sync_in(s: &mut Session, db: &Database, p: &LoadedProject, a: &SyncArgs, dire
     let tree = Tree { root: &p.root, layout: &p.layout, state: Some(&state), revisions: Some(&revisions), design: Some(&existing) };
     let compared = if only.is_some() && selectors.is_empty() { vec![] } else { srcctl::compare(s, db, &tree, &manifest, &[], &selectors)? };
     let (new_files, ignored_files) = discover(&p.root, &p.layout, &manifest, only.as_ref());
+    let cache = dirmeta::Cache::new(&p.root);
+
+    // Decisions, by file (lower case, relative to the source root).
+    let mut d_rename: Vec<(String, String)> = Vec::new();
+    let mut d_create: HashSet<String> = HashSet::new();
+    let mut d_delete: HashSet<String> = HashSet::new();
+    let mut d_restore: HashSet<String> = HashSet::new();
+    for d in &a.decisions {
+        match d {
+            Decision::Rename { from, to } => d_rename.push((relative_to_root(&p.root, from), relative_to_root(&p.root, to))),
+            Decision::Create { file } => drop(d_create.insert(relative_to_root(&p.root, file))),
+            Decision::Delete { file } => drop(d_delete.insert(relative_to_root(&p.root, file))),
+            Decision::Restore { file } => drop(d_restore.insert(relative_to_root(&p.root, file))),
+        }
+    }
+    let primary_of = |c: &Compared| c.entry.as_ref().and_then(primary_file).map(str::to_lowercase).unwrap_or_default();
+
+    // Renames: a new file and an element whose files were removed, of one type in one directory.
+    let mut pairs: Vec<RenamePair> = Vec::new();
+    // (Renames change the database: push and both only.)
+    let gone: Vec<usize> = (0..compared.len())
+        .filter(|&i| direction != Direction::Pull && compared[i].current.is_some() && files_removed(&p.root, &compared[i]))
+        .filter(|&i| !matches!(compared[i].entry.as_ref().map(|m| m.design_type), Some(DesignType::AboutDocument | DesignType::UsingDocument | DesignType::DatabaseIcon)))
+        .collect();
+    for (k, f) in new_files.iter().enumerate() {
+        for &ci in &gone {
+            let c = &compared[ci];
+            let m = c.entry.as_ref().expect("entry");
+            let Some(pf) = primary_file(m) else { continue };
+            let (old_dir, old_name) = dirmeta::dir_and_name(pf);
+            if m.design_type != f.design_type || !old_dir.eq_ignore_ascii_case(dirmeta::dir_and_name(&f.file).0) {
+                continue;
+            }
+            let Some(entry) = renamed_entry(m, &f.file) else { continue };
+            let Ok(files) = read_entry_files_as(&p.root, &entry, &cache, Some(old_name)) else { continue };
+            let exact = role_hash(&files) == role_hash(&c.db_files);
+            pairs.push(RenamePair { ci, k, similarity: if exact { 1.0 } else { similarity(&files, &c.db_files) }, exact, entry, files });
+        }
+    }
+    let mut renames: HashMap<usize, usize> = HashMap::new(); // new file → pair
+    let mut claimed: HashSet<usize> = HashSet::new(); // compared elements renamed
+    for (from, to) in &d_rename {
+        match pairs.iter().position(|x| new_files[x.k].file.to_lowercase() == *to && primary_of(&compared[x.ci]) == *from) {
+            Some(i) if !claimed.contains(&pairs[i].ci) && !renames.contains_key(&pairs[i].k) => {
+                claimed.insert(pairs[i].ci);
+                renames.insert(pairs[i].k, i);
+            }
+            _ => warnings.push(format!("rename {from} -> {to} does not apply: it needs a removed file and a new file of the same design type in one directory")),
+        }
+    }
+    // Only renamed (same content), one to one: no need to ask.
+    for (i, x) in pairs.iter().enumerate() {
+        if !x.exact || renames.contains_key(&x.k) || claimed.contains(&x.ci) || d_create.contains(&new_files[x.k].file.to_lowercase()) {
+            continue;
+        }
+        if pairs.iter().filter(|y| y.exact && (y.k == x.k || y.ci == x.ci)).count() == 1 {
+            claimed.insert(x.ci);
+            renames.insert(x.k, i);
+        }
+    }
+    let rename_of: HashMap<usize, usize> = renames.values().map(|&i| (pairs[i].ci, i)).collect();
+    let mut questions: Vec<Question> = Vec::new();
+    let mut held_files: HashSet<usize> = HashSet::new();
+    let mut held: HashMap<usize, String> = HashMap::new(); // element → a new file it may be
+    for (k, f) in new_files.iter().enumerate() {
+        if renames.contains_key(&k) || d_create.contains(&f.file.to_lowercase()) {
+            continue;
+        }
+        let mut cands: Vec<&RenamePair> = pairs.iter().filter(|x| x.k == k && !claimed.contains(&x.ci)).collect();
+        if cands.is_empty() {
+            continue;
+        }
+        cands.sort_by(|a, b| b.similarity.partial_cmp(&a.similarity).unwrap_or(std::cmp::Ordering::Equal));
+        held_files.insert(k);
+        for x in &cands {
+            held.entry(x.ci).or_insert_with(|| f.file.clone());
+        }
+        questions.push(Question {
+            kind: "rename_or_create".into(),
+            file: f.file.clone(),
+            element: None,
+            deleted_in: None,
+            candidates: cands
+                .iter()
+                .map(|x| RenameCandidate { file: compared[x.ci].entry.as_ref().and_then(primary_file).unwrap_or_default().to_string(), element: srcctl::element_ref(&compared[x.ci]), similarity: x.similarity })
+                .collect(),
+        });
+    }
 
     let mut actions: Vec<SyncAction> = Vec::new();
     let mut by_status: BTreeMap<String, usize> = BTreeMap::new();
     let mut plans: Vec<(usize, Act, usize)> = Vec::new();
     for (i, c) in compared.iter().enumerate() {
         *by_status.entry(status_name(c.status)).or_insert(0) += 1;
-        let (act, reason) = plan(c, direction, conflicts, delete);
+        let pf = primary_of(c);
+        let removed = c.current.is_some() && files_removed(&p.root, c);
+        let deleted_db = c.status == ChangeStatus::DeletedInDatabase;
+        let mut file = None;
+        let (act, reason) = if let Some(&pi) = rename_of.get(&i) {
+            file = Some(new_files[pairs[pi].k].file.clone());
+            (Act::Rename, Some(format!("renamed from {}", c.entry.as_ref().and_then(primary_file).unwrap_or_default())))
+        } else if let Some(nf) = held.get(&i) {
+            (Act::Skip, Some(format!("its files were removed and {nf} is new: decide rename or create")))
+        } else if (removed || deleted_db) && d_delete.contains(&pf) {
+            if removed { (Act::Delete, Some("decision: delete it from the database".into())) } else { (Act::RemoveFiles, Some("decision: remove its files".into())) }
+        } else if (removed || deleted_db) && d_restore.contains(&pf) {
+            if removed { (Act::Export, Some("decision: restore its files from the database".into())) } else { (Act::Import, Some("decision: re-create it from the files".into())) }
+        } else {
+            let (act, reason) = plan(c, direction, conflicts, delete);
+            if act == Act::Skip && (removed || deleted_db) {
+                questions.push(Question {
+                    kind: "delete_or_restore".into(),
+                    file: c.entry.as_ref().and_then(primary_file).unwrap_or_default().to_string(),
+                    element: Some(srcctl::element_ref(c)),
+                    deleted_in: Some(if removed { "files" } else { "database" }.into()),
+                    candidates: vec![],
+                });
+            }
+            (act, reason)
+        };
         if act == Act::None {
             continue;
         }
@@ -988,10 +1285,10 @@ fn sync_in(s: &mut Session, db: &Database, p: &LoadedProject, a: &SyncArgs, dire
         plans.push((i, act, actions.len()));
         actions.push(SyncAction {
             element: srcctl::element_ref(c),
-            status: status_name(c.status),
+            status: if act == Act::Rename { "renamed".into() } else { status_name(c.status) },
             action: act.name().into(),
             reason,
-            file: None,
+            file,
             outcome: None,
             verified: None,
             compilation: None,
@@ -1004,12 +1301,17 @@ fn sync_in(s: &mut Session, db: &Database, p: &LoadedProject, a: &SyncArgs, dire
     // New files: created on push unless an element of the same name already exists.
     let mut creates: Vec<(usize, usize)> = Vec::new();
     for (k, f) in new_files.iter().enumerate() {
+        if renames.contains_key(&k) {
+            continue;
+        }
         *by_status.entry("new_file".into()).or_insert(0) += 1;
         let clash = existing.iter().find(|e| {
             (e.design_type == f.design_type && (e.name.eq_ignore_ascii_case(&f.name) || e.aliases.iter().any(|x| x.eq_ignore_ascii_case(&f.name))))
-                || matches!(&f.kind, NewKind::Dxl { unid: Some(u) } if u.eq_ignore_ascii_case(&e.unid))
+                || matches!(&f.kind, NewKind::Dxl { unid: Some(u), .. } if u.eq_ignore_ascii_case(&e.unid))
         });
-        let (act, reason) = if direction == Direction::Pull {
+        let (act, reason) = if held_files.contains(&k) {
+            (Act::Skip, Some("it may be an element whose file was renamed: decide rename or create".to_string()))
+        } else if direction == Direction::Pull {
             (Act::Skip, Some("a new file; push to create it".to_string()))
         } else if let Some(e) = clash {
             (Act::Skip, Some(format!("the database already has {} '{}' ({}) that the manifest does not list: pull it first, or rename or remove the file", e.design_type, e.name, e.unid)))
@@ -1041,8 +1343,29 @@ fn sync_in(s: &mut Session, db: &Database, p: &LoadedProject, a: &SyncArgs, dire
     let mut files_removed = Vec::new();
     // Write what others depend on first: libraries before the code that `Use`s them, shared
     // fields and subforms before forms.
-    plans.sort_by_key(|(ci, _, _)| import_rank(compared[*ci].entry.as_ref().map(|m| m.design_type).or(compared[*ci].current.as_ref().map(|e| e.design_type))));
-    creates.sort_by_key(|(k, _)| import_rank(Some(new_files[*k].design_type)));
+    // LotusScript libraries after the libraries they use.
+    let mut libs: HashMap<String, Vec<String>> = HashMap::new();
+    for (ci, _, _) in &plans {
+        let c = &compared[*ci];
+        if let Some(m) = c.entry.as_ref().filter(|m| m.design_type == DesignType::ScriptLibrary) {
+            let src = c.files.iter().filter(|(r, ..)| r.starts_with("source:")).map(|(_, _, b)| String::from_utf8_lossy(b).into_owned()).collect::<String>();
+            libs.insert(m.name.to_lowercase(), uses(&src));
+        }
+    }
+    for (k, _) in &creates {
+        let f = &new_files[*k];
+        if f.design_type == DesignType::ScriptLibrary {
+            libs.insert(f.name.to_lowercase(), uses(&std::fs::read_to_string(p.root.join(&f.file)).unwrap_or_default()));
+        }
+    }
+    let depths = use_depths(&libs);
+    let lib_depth = |t: Option<DesignType>, name: &str| if t == Some(DesignType::ScriptLibrary) { depths.get(&name.to_lowercase()).copied().unwrap_or(0) } else { 0 };
+    plans.sort_by_key(|(ci, _, _)| {
+        let c = &compared[*ci];
+        let t = c.entry.as_ref().map(|m| m.design_type).or(c.current.as_ref().map(|e| e.design_type));
+        (import_rank(t), lib_depth(t, &srcctl::element_ref(c).name))
+    });
+    creates.sort_by_key(|(k, _)| (import_rank(Some(new_files[*k].design_type)), lib_depth(Some(new_files[*k].design_type), &new_files[*k].name)));
     if !dry_run {
         let import_args = ImportSourceArgs {
             database_path: p.database_path.clone(),
@@ -1056,21 +1379,24 @@ fn sync_in(s: &mut Session, db: &Database, p: &LoadedProject, a: &SyncArgs, dire
         };
         let mut to_export: Vec<DesignEntry> = Vec::new();
         let mut drop: HashSet<String> = HashSet::new();
+        // Database elements this run deleted (UNIDs, upper case).
+        let mut deleted: HashSet<String> = HashSet::new();
         // Expected file hashes of imported elements, to verify after the re-export.
         let mut expected: HashMap<String, (usize, String)> = HashMap::new();
         let mut to_sign: Vec<String> = Vec::new();
         let mut stop = false;
-        let mut progress = srcctl::Progress::new("importing", plans.iter().filter(|(_, a, _)| matches!(a, Act::Import | Act::Delete)).count() + creates.len());
+        let mut created_from: HashMap<String, (usize, usize)> = HashMap::new();
+        let mut progress = srcctl::Progress::new("importing", plans.iter().filter(|(_, a, _)| matches!(a, Act::Import | Act::Delete | Act::Rename)).count() + creates.len());
         for &(ci, act, ai) in plans.iter() {
             let c = &compared[ci];
             let x = &mut actions[ai];
             if act == Act::Skip {
                 continue;
             }
-            if matches!(act, Act::Import | Act::Delete) {
+            if matches!(act, Act::Import | Act::Delete | Act::Rename) {
                 progress.tick();
             }
-            if stop && matches!(act, Act::Import | Act::Delete) {
+            if stop && matches!(act, Act::Import | Act::Delete | Act::Rename) {
                 x.outcome = Some("not_attempted".into());
                 continue;
             }
@@ -1084,6 +1410,40 @@ fn sync_in(s: &mut Session, db: &Database, p: &LoadedProject, a: &SyncArgs, dire
                         expected.insert(r.current.unid.to_uppercase(), (ai, role_hash(&c.files)));
                         to_sign.push(r.current.unid.clone());
                         to_export.push(r.current);
+                    }
+                    Act::Rename => {
+                        let rp = &pairs[rename_of[&ci]];
+                        let m = c.entry.as_ref().ok_or_else(|| DominoError::internal("no manifest entry"))?;
+                        let cur = c.current.clone().ok_or_else(|| DominoError::internal("no database element"))?;
+                        if role_hash(&rp.files) != role_hash(&c.db_files) {
+                            let changed = Compared { entry: Some(rp.entry.clone()), current: Some(cur.clone()), status: ChangeStatus::ModifiedInFiles, files: rp.files.clone(), db_files: c.db_files.clone(), problem: None };
+                            let r = srcctl::apply(s, db, &import_args, &changed)?;
+                            x.compilation = r.compilation;
+                            x.messages.extend(r.messages);
+                            x.snapshot_id = r.snapshot_id;
+                            to_sign.push(cur.unid.clone());
+                        }
+                        let new_name = rename_target(m, &new_files[rp.k]);
+                        let now = reread(db, &cur.unid)?;
+                        if new_name != now.name {
+                            super::design::rename(
+                                s,
+                                super::design::RenameArgs {
+                                    database_path: p.database_path.clone(),
+                                    design_type: None,
+                                    name: None,
+                                    unid: Some(now.unid.clone()),
+                                    note_id: None,
+                                    new_name: new_name.clone(),
+                                    aliases: None,
+                                    expected_revision: None,
+                                    snapshot: Some(false),
+                                },
+                            )?;
+                            x.element.name = new_name;
+                        }
+                        created_from.insert(now.unid.to_uppercase(), (rp.k, ai));
+                        to_export.push(now);
                     }
                     Act::Export | Act::Move => to_export.push(c.current.clone().ok_or_else(|| DominoError::internal("no database element"))?),
                     Act::Delete => {
@@ -1101,6 +1461,7 @@ fn sync_in(s: &mut Session, db: &Database, p: &LoadedProject, a: &SyncArgs, dire
                             },
                         )?;
                         x.snapshot_id = d.snapshot_id;
+                        deleted.insert(cur.unid.to_uppercase());
                         drop.insert(c.entry.as_ref().map(|m| m.unid.to_uppercase()).unwrap_or_default());
                     }
                     Act::RemoveFiles | Act::Forget => {
@@ -1119,7 +1480,6 @@ fn sync_in(s: &mut Session, db: &Database, p: &LoadedProject, a: &SyncArgs, dire
                 }
             }
         }
-        let mut created_from: HashMap<String, (usize, usize)> = HashMap::new();
         for (k, ai) in &creates {
             progress.tick();
             let x = &mut actions[*ai];
@@ -1181,10 +1541,26 @@ fn sync_in(s: &mut Session, db: &Database, p: &LoadedProject, a: &SyncArgs, dire
         let to_export: Vec<DesignEntry> = to_export.into_iter().map(|e| reread(db, &e.unid).unwrap_or(e)).collect();
         let exported_revisions: HashMap<String, String> = to_export.iter().map(|e| (e.unid.to_uppercase(), e.revision.clone())).collect();
         if !to_export.is_empty() || !drop.is_empty() || !p.manifest_path.exists() {
-            let target = ExportTarget { root: &p.root, manifest_path: &p.manifest_path, layout: &p.layout, database_path: &p.config.database.path, keep_database: true };
+            // The design as it is now: the enumeration made above, less what this run deleted,
+            // with what it imported, created or renamed as re-read (saves a second search).
+            let mut design: Vec<DesignEntry> = existing.iter().filter(|e| !deleted.contains(&e.unid.to_uppercase())).cloned().collect();
+            let at: HashMap<String, usize> = design.iter().enumerate().map(|(i, d)| (d.unid.to_uppercase(), i)).collect();
+            for e in &to_export {
+                match at.get(&e.unid.to_uppercase()) {
+                    Some(&i) => design[i] = e.clone(),
+                    None => design.push(e.clone()),
+                }
+            }
+            let target = ExportTarget { root: &p.root, manifest_path: &p.manifest_path, layout: &p.layout, database_path: &p.config.database.path, keep_database: true, design: Some(&design) };
             let out = export_into(s, db, &target, ExportRequest { chosen: to_export, full: false, prune: false, drop: drop.clone(), partial: Some(false) })?;
             for u in out.result.unreadable {
-                warnings.push(format!("could not export {} '{}': {}", u.element.design_type, u.element.name, u.message));
+                match actions.iter_mut().find(|x| x.element.unid.eq_ignore_ascii_case(&u.element.unid) && x.outcome.as_deref() == Some("done")) {
+                    Some(x) => {
+                        x.outcome = Some("failed".into());
+                        x.messages.push(format!("could not export it: {}", u.message));
+                    }
+                    None => warnings.push(format!("could not export {} '{}': {}", u.element.design_type, u.element.name, u.message)),
+                }
             }
             files_written = out.result.files_written;
             files_removed = out.result.files_removed;
@@ -1272,6 +1648,7 @@ fn sync_in(s: &mut Session, db: &Database, p: &LoadedProject, a: &SyncArgs, dire
         summary,
         by_status,
         actions,
+        questions,
         ignored_files,
         files_written,
         files_removed,
@@ -1342,7 +1719,7 @@ pub fn init(s: &mut Session, a: InitArgs) -> Result<InitResult> {
     let export = if a.export {
         Some(sync(
             s,
-            SyncArgs { project_path: file.display().to_string(), direction: Some(Direction::Pull), conflicts: Some(ConflictPolicy::Database), delete: Some(false), dry_run: false, include_diffs: false, paths: vec![] },
+            SyncArgs { project_path: file.display().to_string(), direction: Some(Direction::Pull), conflicts: Some(ConflictPolicy::Database), delete: Some(false), dry_run: false, include_diffs: false, paths: vec![], decisions: vec![] },
         )?)
     } else {
         None
@@ -1452,6 +1829,21 @@ mod tests {
             is_private: false,
         };
         Compared { entry: None, current: current.then_some(e), status, files: vec![("dxl".into(), "Forms/F.dxl".into(), vec![1])], db_files: vec![("dxl".into(), "Forms/F.dxl".into(), vec![2])], problem: None }
+    }
+
+    #[test]
+    fn libraries_follow_their_uses() {
+        assert_eq!(uses("Option Public\nUse \"lsResources\"\n  use \"Other\" ' x\nDim a"), vec!["lsresources", "other"]);
+        let libs: HashMap<String, Vec<String>> = HashMap::from([
+            ("a".into(), vec!["b".into()]),
+            ("b".into(), vec!["c".into(), "external".into()]),
+            ("c".into(), vec![]),
+            ("x".into(), vec!["y".into()]),
+            ("y".into(), vec!["x".into()]),
+        ]);
+        let d = use_depths(&libs);
+        assert_eq!((d["a"], d["b"], d["c"]), (2, 1, 0));
+        assert!(d.contains_key("x") && d.contains_key("y"));
     }
 
     #[test]

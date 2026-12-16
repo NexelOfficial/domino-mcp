@@ -1651,7 +1651,7 @@ Finds where a field (item) is defined and used across the design: field definiti
 
 **Effect:** write
 
-Exports the database design to an absolute local directory (subject to filesystem.allowed_dirs) as ordinary files for version control: manifest.json plus design/<Forms|Views|Code/ScriptLibraries|...>/. Forms, views, agents and other elements whose code lives in their design are one normalized Designer DXL file; script libraries, XPages, custom controls, style sheets, file resources and themes are their source file (.lss, .js, .jss, .xsp, .xsp-config, .css, ...) plus a lossless .metadata.dxl; images, icons and other elements are lossless raw DXL. Output is deterministic: note info, update history, signatures, compiled object code and agent run data are left out, files are written only when their bytes change, and a full export removes only files the previous manifest listed. design_types or elements export a subset and merge the manifest. Does not change the database and never runs Git. The layout is modeled on, but not compatible with, Domino Designer on-disk projects.
+Exports the database design to an absolute local directory (subject to filesystem.allowed_dirs) as ordinary files for version control: manifest.json plus design/<Forms|Views|Code/ScriptLibraries|...>/. Forms, views, agents and other elements whose code lives in their design are one normalized Designer DXL file; script libraries, XPages, custom controls, style sheets, file resources and themes are their source file (.lss, .js, .jss, .xsp, .xsp-config, .css, ...; LotusScript as Designer shows it, without section markers); images, icons and other elements are raw DXL. Element files hold only content: each directory's metadata.dxl holds the elements' names, aliases, UNIDs, flags and other items. Output is deterministic: note info, update history, signatures, compiled object code and agent run data are left out, files are written only when their bytes change, and a full export removes only files the previous manifest listed. design_types or elements export a subset and merge the manifest. Does not change the database and never runs Git. The layout is modeled on, but not compatible with, Domino Designer on-disk projects.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -1748,11 +1748,12 @@ Creates a domino-project.toml in an absolute directory (subject to filesystem.al
 
 **Effect:** read-only · idempotent
 
-Shows what project_sync would do for a project, without writing: every element whose files and database version differ (modified_in_files, modified_in_database, conflict, only_in_files, only_in_database, deleted_in_files, deleted_in_database), new files in layout directories that would be created, files that are not handled, and the planned action for each in the given direction. include_diffs adds unified diffs.
+Shows what project_sync would do for a project, without writing: every element whose files and database version differ (modified_in_files, modified_in_database, conflict, only_in_files, only_in_database, deleted_in_files, deleted_in_database), new files in layout directories that would be created, files that are not handled, and the planned action for each in the given direction. Renames and deletions it cannot decide are listed as questions; decisions shows the plan with answers. include_diffs adds unified diffs.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `conflicts` | `skip`, `files`, `database` |  | skip, files or database (default: sync.conflicts). |
+| `decisions` | array of object or object or object or object |  | Answers to questions, to see the plan they lead to. |
 | `direction` | `push`, `pull`, `both` |  | push, pull or both (default: sync.direction): the direction the plan is made for. |
 | `include_diffs` | boolean |  | Include unified diffs (database → files) of the elements to import or export. Default: `false`. |
 | `project_path` | string | yes | Absolute path of the project file (domino-project.toml) or of its directory. |
@@ -1761,11 +1762,12 @@ Shows what project_sync would do for a project, without writing: every element w
 
 **Effect:** write · **Features:** `design_writes`
 
-Syncs a project's source tree with its database. push (files → database) imports changed files, creates elements for new files dropped into layout directories (.dxl of any element; .lss, .js, .jss, .css, .xsp, .theme, images and other files as libraries and resources) and, with delete=true, deletes elements whose files were removed. pull (database → files) exports database changes and, with delete=true, removes the files of deleted elements. both does each where only one side changed. Elements changed on both sides follow conflicts: skip (default), files or database. Imported elements are re-exported so files and manifest record what the database holds; changing the layout moves files. Per-database sync state in the project's state directory is the base of the comparison, so one committed manifest works with several databases. Replaced and deleted elements are snapshotted. dry_run=true only reports; paths limits the sync to some files.
+Syncs a project's source tree with its database. push (files → database) imports changed files, creates elements for new files dropped into layout directories (.dxl of any element; .lss, .js, .jss, .css, .xsp, .theme, images and other files as libraries and resources) and, with delete=true, deletes elements whose files were removed. pull (database → files) exports database changes and, with delete=true, removes the files of deleted elements. both does each where only one side changed. Elements changed on both sides follow conflicts: skip (default), files or database. Imported elements are re-exported so files and manifest record what the database holds; changing the layout moves files. Per-database sync state in the project's state directory is the base of the comparison, so one committed manifest works with several databases. Replaced and deleted elements are snapshotted. A file renamed in a layout directory renames its element (same UNID) when its content is unchanged. When a new file may be an edited rename, or an element's files were removed without delete=true, the elements are skipped and listed in questions: ask the user, then sync again with decisions ({decision: rename, from, to}, {decision: create, file}, {decision: delete, file} or {decision: restore, file}). dry_run=true only reports; paths limits the sync to some files.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `conflicts` | `skip`, `files`, `database` |  | skip, files or database (default: sync.conflicts). |
+| `decisions` | array of object or object or object or object |  | Answers to the questions of an earlier sync or status (see `questions`). |
 | `delete` | boolean |  | Propagate deletions (default: sync.delete). |
 | `direction` | `push`, `pull`, `both` |  | push, pull or both (default: sync.direction). |
 | `dry_run` | boolean |  | Report the plan without writing anything (default false). |

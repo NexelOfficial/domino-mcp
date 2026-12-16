@@ -2,14 +2,14 @@
 //! import, diff and preview of such a directory against a database.
 //!
 //! Layout (modeled on, but not compatible with, the Domino Designer on-disk project format):
-//! `manifest.json` plus `design/<type directory>/...`. Three representations are used:
+//! `manifest.json` plus `design/<type directory>/...`. Each directory has one `metadata.dxl`
+//! with the metadata of its elements (root attributes, note info, non-content items; see
+//! [`super::dirmeta`]); element files hold only their content. Three representations are used:
 //! - `designer_dxl`: forms, views, agents and other elements whose code lives in their design
 //!   are one normalized Designer-DXL file (the editable source).
 //! - `source_with_metadata`: script libraries, XPages, custom controls, style sheets, file
-//!   resources and themes are their source file(s) plus a lossless raw-note DXL metadata file in
-//!   which the source items hold empty placeholders.
-//! - `raw_dxl`: everything else (images, icons, Java libraries, ...) is one lossless raw-note DXL
-//!   file.
+//!   resources and themes are their source file(s); LotusScript as Designer shows it.
+//! - `raw_dxl`: everything else (images, icons, Java libraries, ...) is one raw-note DXL file.
 //!
 //! Normalization drops what changes without a design change (note info, update history,
 //! signatures, compiled object code, agent run data, the Designer build stamp), so unchanged
@@ -31,6 +31,7 @@ use crate::error::{DominoError, ErrorCode, Result};
 use crate::{Access, Session};
 
 use super::analysis::Unreadable;
+use super::dirmeta::{self, Split};
 use super::design::{ImportModeArg, import_at_unid, import_design, open_full, repair_import_artifacts, reread};
 use super::source::{units, uses_dxl};
 
@@ -84,7 +85,7 @@ pub struct ManifestEntry {
     /// The editable file: the element's source, or the Designer DXL for designer_dxl.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_filename: Option<String>,
-    /// Lossless raw DXL (source_with_metadata: without the source; raw_dxl: the element).
+    /// The element file of raw_dxl elements (their items).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata_filename: Option<String>,
     /// Source units stored as files (source_with_metadata).
@@ -313,6 +314,11 @@ fn unit_file_name(e: &DesignEntry, base: &str, u: &Unit) -> String {
 fn base_names(elements: &[DesignEntry], layout: &Layout) -> Vec<String> {
     let mut used: HashSet<String> = HashSet::new();
     let dir = |e: &DesignEntry| layout.dir(e.design_type).unwrap_or(e.design_type.export_dir()).to_string();
+    // No element file may be called metadata.dxl.
+    let stem = dirmeta::META_FILE.trim_end_matches(".dxl");
+    for e in elements {
+        used.insert(format!("{}/{stem}", dir(e)).to_lowercase());
+    }
     elements
         .iter()
         .map(|e| {
@@ -435,7 +441,8 @@ pub fn normalize(dxl: &str, identity: bool) -> Result<String> {
     }
     let text = collapse_tag_whitespace(&edits.apply(dxl)?);
     static LS_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?:\r?\n)+</lotusscript>").unwrap());
-    Ok(LS_END.replace_all(&text, "</lotusscript>").into_owned())
+    // One newline after the root element (the exporter writes one or two).
+    Ok(format!("{}\n", LS_END.replace_all(&text, "</lotusscript>").trim_end()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -464,6 +471,8 @@ fn is_file_storage(u: &Unit) -> bool {
 }
 
 /// Exports one element into `dir` (relative to the source root) as files named after `base`.
+/// The metadata of a source element is named after its directory's metadata file, where
+/// [`to_disk`] puts it.
 pub(crate) fn export_element(s: &Session, db: &Database, e: &DesignEntry, base: &str, dir: &str) -> Result<Exported> {
     let limit = s.config.max_content_bytes.max(64 << 20);
     let note = open_full(db, e)?;
@@ -503,9 +512,8 @@ pub(crate) fn export_element(s: &Session, db: &Database, e: &DesignEntry, base: 
             source::write_native(&note, u, &empty)?;
         }
         let meta = normalize(&Exporter::new(ExportFormat::Raw, limit)?.export_note(&note)?, identity)?;
-        let file = format!("{}.metadata.dxl", entry.units[0].file);
         entry.source_filename = Some(entry.units[0].file.clone());
-        entry.metadata_filename = Some(file.clone());
+        let file = format!("{dir}/{}", dirmeta::META_FILE);
         files.push(("metadata".into(), file, meta.into_bytes()));
     } else if uses_dxl(e.design_type) {
         // LotusScript agents keep their code natively, so units() does not export them as DXL.
@@ -527,26 +535,92 @@ pub(crate) fn export_element(s: &Session, db: &Database, e: &DesignEntry, base: 
     Ok(Exported { entry, files })
 }
 
-/// The files an entry names, read from `root`, keyed by role.
-pub(crate) fn read_entry_files(root: &Path, entry: &ManifestEntry) -> Result<Vec<(String, String, Vec<u8>)>> {
-    let mut out = Vec::new();
-    let mut read = |role: String, rel: &str| -> Result<()> {
+/// The file that names an element in its directory's metadata file: its DXL file, or its
+/// (first) source file.
+pub(crate) fn primary_file(e: &ManifestEntry) -> Option<&str> {
+    match e.representation {
+        Representation::DesignerDxl => e.source_filename.as_deref(),
+        Representation::RawDxl => e.metadata_filename.as_deref(),
+        Representation::SourceWithMetadata => e.units.first().map(|u| u.file.as_str()).or(e.source_filename.as_deref()),
+    }
+}
+
+/// The files an entry names, read from `root` and joined with their metadata entries, keyed by
+/// role: what the export produced.
+pub(crate) fn read_entry_files(root: &Path, entry: &ManifestEntry, meta: &dirmeta::Cache) -> Result<Vec<(String, String, Vec<u8>)>> {
+    read_entry_files_as(root, entry, meta, None)
+}
+
+/// [`read_entry_files`] with the metadata entry listed under another file name (`key`: the old
+/// name of a renamed file).
+pub(crate) fn read_entry_files_as(root: &Path, entry: &ManifestEntry, meta: &dirmeta::Cache, key: Option<&str>) -> Result<Vec<(String, String, Vec<u8>)>> {
+    let primary = primary_file(entry).ok_or_else(|| DominoError::invalid(format!("manifest entry '{}' names no file", entry.name)))?;
+    let (dir, name) = dirmeta::dir_and_name(primary);
+    let shell = meta.shell(dir, key.unwrap_or(name))?;
+    let meta_rel = format!("{dir}/{}", dirmeta::META_FILE);
+    let xml = || shell.as_ref().map(|s| s.xml.as_str()).filter(|x| !x.is_empty()).ok_or_else(|| DominoError::invalid(format!("{meta_rel} has no entry for {}", key.unwrap_or(name))));
+    let read = |rel: &str| -> Result<Vec<u8>> {
         let p = safe_join(root, rel)?;
-        let bytes = std::fs::read(&p).map_err(|e| io_err(&p, e))?;
-        out.push((role, rel.to_string(), bytes));
-        Ok(())
+        std::fs::read(&p).map_err(|e| io_err(&p, e))
     };
+    let mut out = Vec::new();
     match entry.representation {
+        Representation::DesignerDxl | Representation::RawDxl => {
+            let text = text_of(&read(primary)?, primary)?;
+            let joined = dirmeta::join(Some(&text), xml()?).map_err(|e| DominoError::invalid(format!("{primary}: {}", e.message)))?;
+            let role = if entry.representation == Representation::DesignerDxl { "dxl" } else { "metadata" };
+            out.push((role.to_string(), primary.to_string(), joined.into_bytes()));
+        }
         Representation::SourceWithMetadata => {
             for u in &entry.units {
-                read(format!("source:{}", u.unit), &u.file)?;
+                let mut bytes = read(&u.file)?;
+                if let Some(hints) = shell.as_ref().and_then(|s| s.markers.get(&u.unit)).filter(|_| u.encoding == "text") {
+                    bytes = dirmeta::ls_join(&text_of(&bytes, &u.file)?, hints).into_bytes();
+                }
+                out.push((format!("source:{}", u.unit), u.file.clone(), bytes));
             }
-            read("metadata".into(), entry.metadata_filename.as_deref().ok_or_else(|| DominoError::invalid(format!("manifest entry '{}' has no metadata file", entry.name)))?)?;
+            out.push(("metadata".into(), meta_rel.clone(), dirmeta::join(None, xml()?)?.into_bytes()));
         }
-        Representation::DesignerDxl => read("dxl".into(), entry.source_filename.as_deref().ok_or_else(|| DominoError::invalid(format!("manifest entry '{}' has no source file", entry.name)))?)?,
-        Representation::RawDxl => read("metadata".into(), entry.metadata_filename.as_deref().ok_or_else(|| DominoError::invalid(format!("manifest entry '{}' has no metadata file", entry.name)))?)?,
     }
     Ok(out)
+}
+
+/// Files to write: (path relative to the source root, bytes).
+pub(crate) type DiskFiles = Vec<(String, Vec<u8>)>;
+
+/// What [`export_into`] writes for an exported element: its files (their content only) and its
+/// metadata entry.
+pub(crate) fn to_disk(x: &Exported) -> Result<(DiskFiles, dirmeta::Shell)> {
+    let mut files = Vec::new();
+    let mut shell = dirmeta::Shell::default();
+    for (role, rel, bytes) in &x.files {
+        let mode = match (x.entry.representation, role.as_str()) {
+            (Representation::DesignerDxl, "dxl") => Some(Split::Designer),
+            (Representation::RawDxl, "metadata") => Some(Split::Head),
+            (Representation::SourceWithMetadata, "metadata") => Some(Split::Whole),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            let (content, xml) = dirmeta::split(&text_of(bytes, rel)?, mode)?;
+            shell.xml = xml;
+            if let Some(c) = content {
+                files.push((rel.clone(), c.into_bytes()));
+            }
+            continue;
+        }
+        let unit = role.strip_prefix("source:").and_then(|id| x.entry.units.iter().find(|u| u.unit == id));
+        match unit.filter(|u| u.language == "lotusscript" && u.encoding == "text") {
+            Some(u) => match dirmeta::ls_split(&text_of(bytes, rel)?)? {
+                Some((text, hints)) => {
+                    shell.markers.insert(u.unit.clone(), hints);
+                    files.push((rel.clone(), text.into_bytes()));
+                }
+                None => files.push((rel.clone(), bytes.clone())),
+            },
+            None => files.push((rel.clone(), bytes.clone())),
+        }
+    }
+    Ok((files, shell))
 }
 
 pub(crate) fn role_hash(files: &[(String, String, Vec<u8>)]) -> String {
@@ -667,6 +741,13 @@ impl Progress {
         Progress { what, total, done: 0, started: now, last: now }
     }
 
+    /// Logs the start of a loop worth reporting, so the work shows before the first interval.
+    pub(crate) fn start(&self) {
+        if self.total > 0 {
+            tracing::info!("{}: {} element(s)", self.what, self.total);
+        }
+    }
+
     pub(crate) fn tick(&mut self) {
         self.done += 1;
         if self.last.elapsed() >= std::time::Duration::from_secs(5) {
@@ -687,6 +768,9 @@ pub(crate) struct ExportTarget<'a> {
     /// Keep the database section of an existing manifest (projects: the manifest is shared
     /// through version control by people syncing with different databases).
     pub keep_database: bool,
+    /// The database's whole design, when the caller already enumerated it (current as of the
+    /// export): saves a second search over every design note, which takes long on servers.
+    pub design: Option<&'a [DesignEntry]>,
 }
 
 /// What [`export_into`] exports.
@@ -713,10 +797,14 @@ pub(crate) struct ExportOutcome {
 /// their bytes change; when an element's files moved (renamed element, changed layout), the
 /// files the previous manifest listed for it are removed.
 pub(crate) fn export_into(s: &Session, db: &Database, t: &ExportTarget, mut req: ExportRequest) -> Result<ExportOutcome> {
-    let bases = layout_bases(db, t.layout)?;
-    let mut progress = Progress::new("exporting", req.chosen.len());
+    let bases = match t.design {
+        Some(d) => bases_of(d, t.layout),
+        None => layout_bases(db, t.layout)?,
+    };
     req.chosen.retain(|e| t.layout.dir(e.design_type).is_some());
     req.chosen.sort_by_key(sort_key);
+    let mut progress = Progress::new("exporting", req.chosen.len());
+    progress.start();
     let previous = read_manifest_at(t.manifest_path).ok();
     let mut notes = Vec::new();
     let id = db.identity()?;
@@ -734,6 +822,20 @@ pub(crate) fn export_into(s: &Session, db: &Database, t: &ExportTarget, mut req:
     let mut by_rep: BTreeMap<String, usize> = BTreeMap::new();
     let mut exported = HashMap::new();
     let mut removed = Vec::new();
+    // Metadata files, by directory: rebuilt by full exports, updated otherwise.
+    let mut metas: BTreeMap<String, dirmeta::DirMeta> = BTreeMap::new();
+    if req.full {
+        for (dir, _) in t.layout.directories() {
+            metas.insert(dir, dirmeta::DirMeta::default());
+        }
+    }
+    let meta_of = |metas: &mut BTreeMap<String, dirmeta::DirMeta>, dir: &str| -> Result<()> {
+        if !metas.contains_key(dir) {
+            metas.insert(dir.to_string(), dirmeta::read_dir_meta(&safe_join(t.root, &format!("{dir}/{}", dirmeta::META_FILE))?)?);
+        }
+        Ok(())
+    };
+    let mut set_keys: HashSet<String> = HashSet::new();
     for e in &req.chosen {
         let base = bases.get(&e.unid).cloned().unwrap_or_else(|| encode_name(&e.name));
         let dir = t.layout.dir(e.design_type).unwrap_or_default();
@@ -752,7 +854,28 @@ pub(crate) fn export_into(s: &Session, db: &Database, t: &ExportTarget, mut req:
             entries.remove(&p.unid.to_uppercase());
             x.entry.unid = p.unid.clone();
         }
-        for (_, rel, bytes) in &x.files {
+        let (disk, shell) = match to_disk(&x) {
+            Ok(d) => d,
+            Err(err) => {
+                unreadable.push(Unreadable { element: e.into(), code: err.code, message: err.message });
+                continue;
+            }
+        };
+        // The metadata entry moves with the element's file.
+        if let Some(pf) = prev.and_then(primary_file) {
+            if !set_keys.contains(&pf.to_lowercase()) {
+                let (d, n) = dirmeta::dir_and_name(pf);
+                meta_of(&mut metas, d)?;
+                metas.get_mut(d).expect("loaded").remove(n);
+            }
+        }
+        if let Some(pf) = primary_file(&x.entry) {
+            let (d, n) = dirmeta::dir_and_name(pf);
+            meta_of(&mut metas, d)?;
+            metas.get_mut(d).expect("loaded").set(n, shell);
+            set_keys.insert(pf.to_lowercase());
+        }
+        for (rel, bytes) in &disk {
             if write_if_changed(&safe_join(t.root, rel)?, bytes)? {
                 written.push(rel.clone());
             } else {
@@ -775,9 +898,28 @@ pub(crate) fn export_into(s: &Session, db: &Database, t: &ExportTarget, mut req:
     // Files of the previous manifest no longer referenced (full exports, and dropped entries).
     let keep: HashSet<String> = entries.values().flat_map(entry_files).map(|f| f.to_lowercase()).collect();
     let stale: Vec<&ManifestEntry> = if req.full && req.prune { old.values().collect() } else { req.drop.iter().filter_map(|u| old.get(u)).collect() };
+    for pf in stale.iter().filter_map(|e| primary_file(e)) {
+        if !keep.contains(&pf.to_lowercase()) && !set_keys.contains(&pf.to_lowercase()) {
+            let (d, n) = dirmeta::dir_and_name(pf);
+            meta_of(&mut metas, d)?;
+            metas.get_mut(d).expect("loaded").remove(n);
+        }
+    }
     for f in stale.into_iter().flat_map(entry_files) {
         if !keep.contains(&f.to_lowercase()) && !removed.iter().any(|r: &String| r.eq_ignore_ascii_case(&f)) && remove_tree_file(t.root, &f) {
             removed.push(f);
+        }
+    }
+    for (dir, m) in &metas {
+        let rel = format!("{dir}/{}", dirmeta::META_FILE);
+        if m.is_empty() {
+            if safe_join(t.root, &rel)?.is_file() && remove_tree_file(t.root, &rel) {
+                removed.push(rel);
+            }
+        } else if write_if_changed(&safe_join(t.root, &rel)?, m.render().as_bytes())? {
+            written.push(rel);
+        } else {
+            unchanged += 1;
         }
     }
     let mut list: Vec<ManifestEntry> = entries.into_values().collect();
@@ -827,8 +969,10 @@ pub fn export_source(s: &mut Session, a: ExportSourceArgs) -> Result<ExportSourc
     s.with_db(&a.database_path, Access::Read, |s, db| {
         let layout = Layout::designer();
         let mpath = root.join(MANIFEST);
-        let target = ExportTarget { root: &root, manifest_path: &mpath, layout: &layout, database_path: &a.database_path, keep_database: false };
         let chosen = selection(db, &a.design_types, &a.elements)?;
+        // No type or element filter: the selection is the whole design.
+        let whole = (a.design_types.is_empty() && a.elements.is_empty()).then(|| chosen.clone());
+        let target = ExportTarget { root: &root, manifest_path: &mpath, layout: &layout, database_path: &a.database_path, keep_database: false, design: whole.as_deref() };
         let mut out = export_into(s, db, &target, ExportRequest { chosen, full: !selective, prune: a.prune, drop: HashSet::new(), partial: None })?;
         out.result.notes.insert(0, LAYOUT_NOTE.to_string());
         Ok(out.result)
@@ -939,7 +1083,7 @@ fn entry_selected(m: &ManifestEntry, types: &[DesignType], selectors: &[DesignSe
 }
 
 /// Whether every file an entry names is absent (as opposed to unreadable).
-fn all_files_missing(root: &Path, m: &ManifestEntry) -> bool {
+pub(crate) fn all_files_missing(root: &Path, m: &ManifestEntry) -> bool {
     entry_files(m).iter().all(|f| safe_join(root, f).is_ok_and(|p| !p.exists()))
 }
 
@@ -956,6 +1100,7 @@ pub(crate) fn compare(s: &Session, db: &Database, tree: &Tree, manifest: &Manife
         let base = bases.get(&cur.unid).cloned().unwrap_or_else(|| encode_name(&cur.name));
         export_element(s, db, cur, &base, tree.layout.dir(cur.design_type).unwrap_or(cur.design_type.export_dir()))
     };
+    let cache = dirmeta::Cache::new(tree.root);
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let entries: Vec<&ManifestEntry> = manifest.elements.iter().filter(|m| entry_selected(m, types, selectors) && (in_scope(m.design_type) || !selectors.is_empty())).collect();
@@ -971,7 +1116,7 @@ pub(crate) fn compare(s: &Session, db: &Database, tree: &Tree, manifest: &Manife
             seen.insert(c.unid.to_uppercase());
         }
         let base_hash = tree.state.and_then(|st| st.get(&m.unid.to_uppercase())).unwrap_or(&m.content_hash);
-        let files = match read_entry_files(tree.root, m) {
+        let files = match read_entry_files(tree.root, m, &cache) {
             Ok(f) => f,
             Err(err) => {
                 if all_files_missing(tree.root, m) {
@@ -1554,7 +1699,7 @@ mod tests {
         assert_eq!(collapse_tag_whitespace("<a\n b='x  y'\n>t  t</a\n><c d=\"é\n\"\n/>"), "<a b='x  y'>t  t</a><c d=\"é\n\"/>");
         assert_eq!(collapse_tag_whitespace("<?xml version='1.0'?>\n<!-- a\n b -->x"), "<?xml version='1.0'?>\n<!-- a\n b -->x");
         let n = normalize("<agent xmlns='x'>\n<noteinfo unid='U'/>\n<code\n event='a'><lotusscript>Sub A\nEnd Sub\n</lotusscript></code>\n<rundata x='1'/></agent>", true).unwrap();
-        assert_eq!(n, "<agent xmlns='x'>\n<noteinfo unid='U'></noteinfo>\n<code event='a'><lotusscript>Sub A\nEnd Sub</lotusscript></code></agent>");
+        assert_eq!(n, "<agent xmlns='x'>\n<noteinfo unid='U'></noteinfo>\n<code event='a'><lotusscript>Sub A\nEnd Sub</lotusscript></code></agent>\n");
     }
 
     #[test]

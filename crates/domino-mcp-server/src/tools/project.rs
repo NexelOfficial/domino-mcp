@@ -20,7 +20,8 @@ pub fn register(r: &mut Registry) {
         "Shows what project_sync would do for a project, without writing: every element whose files and database \
          version differ (modified_in_files, modified_in_database, conflict, only_in_files, only_in_database, \
          deleted_in_files, deleted_in_database), new files in layout directories that would be created, files that \
-         are not handled, and the planned action for each in the given direction. include_diffs adds unified diffs.",
+         are not handled, and the planned action for each in the given direction. Renames and deletions it cannot \
+         decide are listed as questions; decisions shows the plan with answers. include_diffs adds unified diffs.",
         ops::status,
     );
     r.add(
@@ -34,7 +35,11 @@ pub fn register(r: &mut Registry) {
          conflicts: skip (default), files or database. Imported elements are re-exported so files and manifest record \
          what the database holds; changing the layout moves files. Per-database sync state in the project's state \
          directory is the base of the comparison, so one committed manifest works with several databases. Replaced \
-         and deleted elements are snapshotted. dry_run=true only reports; paths limits the sync to some files.",
+         and deleted elements are snapshotted. A file renamed in a layout directory renames its element (same UNID) \
+         when its content is unchanged. When a new file may be an edited rename, or an element's files were removed \
+         without delete=true, the elements are skipped and listed in questions: ask the user, then sync again with \
+         decisions ({decision: rename, from, to}, {decision: create, file}, {decision: delete, file} or {decision: \
+         restore, file}). dry_run=true only reports; paths limits the sync to some files.",
         ops::sync,
     )
     .feature(Feature::DesignWrites);
