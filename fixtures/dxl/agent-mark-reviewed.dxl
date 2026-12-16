@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<agent name='Mark Reviewed' alias='markreviewed' xmlns='http://www.lotus.com/dxl'
+ version='9.0' publicaccess='false' restrictions='restricted' activatable='false'>
+<trigger type='actionsmenu'/>
+<documentset type='selected'/>
+<code event='action'><formula>SELECT Form = "Contact";
+FIELD Reviewed := "1"</formula></code>
+</agent>

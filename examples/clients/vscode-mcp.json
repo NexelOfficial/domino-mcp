@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "domino": {
+      "type": "stdio",
+      "command": "C:\\Tools\\domino-mcp\\domino-mcp.exe",
+      "args": ["serve", "--config", "C:\\Tools\\domino-mcp\\config.toml"]
+    }
+  }
+}

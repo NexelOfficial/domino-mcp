@@ -1,0 +1,10 @@
+[package]
+name = "gen-bindings"
+description = "Regenerates crates/domino-sys bindings from the HCL Domino C API Toolkit headers"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bindgen = "0.73"
+anyhow.workspace = true

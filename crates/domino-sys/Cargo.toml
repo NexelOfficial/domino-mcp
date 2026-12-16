@@ -1,0 +1,9 @@
+[package]
+name = "domino-sys"
+description = "Raw, dynamically loaded bindings to the HCL Notes/Domino C API"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+libloading.workspace = true

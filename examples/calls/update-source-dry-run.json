@@ -1,0 +1,9 @@
+{
+  "database_path": "apps/contacts.nsf",
+  "design_type": "script_library",
+  "name": "ContactUtils",
+  "operation": "replace_text",
+  "old_text": "at + 1",
+  "new_text": "at + 2",
+  "dry_run": true
+}

@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<view name='Contacts' alias='contacts' xmlns='http://www.lotus.com/dxl' version='9.0'
+ publicaccess='false'>
+<code event='selection'><formula>SELECT Form = "Contact"</formula></code>
+<column sort='ascending' sortnocase='true' itemname='Name' width='20' resizable='true'><columnheader title='Name'/></column>
+<column itemname='Email' width='30' resizable='true'><columnheader title='E-mail'/></column>
+<column itemname='$2' width='20' resizable='true'><columnheader title='Company'/><code event='value'><formula>@If(Company = ""; "-"; Company)</formula></code></column>
+</view>

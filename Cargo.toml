@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/domino-sys",
+    "crates/domino-core",
+    "crates/domino-mcp-server",
+    "crates/domino-cli",
+    "tools/gen-bindings",
+]
+default-members = [
+    "crates/domino-sys",
+    "crates/domino-core",
+    "crates/domino-mcp-server",
+    "crates/domino-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+domino-sys = { path = "crates/domino-sys" }
+domino-core = { path = "crates/domino-core" }
+domino-mcp-server = { path = "crates/domino-mcp-server" }
+
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+libloading = "0.9"
+roxmltree = "0.21"
+similar = "2"
+regex = "1"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-std", "io-util", "time", "signal", "fs"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

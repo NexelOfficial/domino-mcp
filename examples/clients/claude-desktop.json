@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "domino": {
+      "command": "C:\\Tools\\domino-mcp\\domino-mcp.exe",
+      "args": ["serve"]
+    }
+  }
+}

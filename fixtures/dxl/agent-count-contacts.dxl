@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='utf-8'?>
+<agent name='Count Contacts' alias='countcontacts' xmlns='http://www.lotus.com/dxl'
+ version='9.0' publicaccess='false' restrictions='restricted' activatable='false'>
+<trigger type='agentlist'/>
+<documentset type='all'/>
+<code event='options'><lotusscript>Option Public
+Option Declare
+</lotusscript></code>
+<code event='initialize'><lotusscript>Sub Initialize
+	Dim session As New NotesSession
+	Dim view As NotesView
+	Set view = session.CurrentDatabase.GetView("contacts")
+	Print "contacts: " &amp; view.AllEntries.Count
+End Sub
+</lotusscript></code>
+</agent>

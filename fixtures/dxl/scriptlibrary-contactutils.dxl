@@ -1,0 +1,13 @@
+<?xml version='1.0' encoding='utf-8'?>
+<scriptlibrary name='ContactUtils' xmlns='http://www.lotus.com/dxl' version='9.0'
+ publicaccess='false'>
+<code event='options'><lotusscript>Option Public
+Option Declare
+</lotusscript></code>
+<code event='IsValidEmail'><lotusscript>Function IsValidEmail(value As String) As Boolean
+	Dim at As Integer
+	at = Instr(value, "@")
+	IsValidEmail = (at &gt; 1 And Instr(at, value, ".") &gt; at + 1)
+End Function
+</lotusscript></code>
+</scriptlibrary>

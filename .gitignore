@@ -1,0 +1,8 @@
+/target
+
+# Licensed HCL C API Toolkit material (headers, import and runtime libraries). It stays on the
+# developer's machine and is never committed: see third_party/README.md.
+/third_party/hcl-domino-capi/
+
+# Local configuration.
+/config.toml

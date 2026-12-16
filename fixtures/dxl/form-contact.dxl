@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='utf-8'?>
+<form name='Contact' alias='contact' xmlns='http://www.lotus.com/dxl' version='9.0'
+ publicaccess='false'>
+<globals><code event='options'><lotusscript>Option Public
+Option Declare
+Use "ContactUtils"
+</lotusscript></code></globals>
+<code event='windowtitle'><formula>@If(@IsNewDoc; "New contact"; "Contact: " + Name)</formula></code>
+<code event='querysave'><lotusscript>Sub Querysave(Source As Notesuidocument, Continue As Variant)
+	Continue = IsValidEmail(Source.FieldGetText("Email"))
+	If Not Continue Then Messagebox "Enter a valid e-mail address"
+End Sub
+</lotusscript></code>
+<body><richtext>
+<par>Name: <field type='text' kind='editable' name='Name'><code event='inputvalidation'><formula>@If(Name = ""; @Failure("Enter a name"); @Success)</formula></code></field></par>
+<par>E-mail: <field type='text' kind='editable' name='Email'/></par>
+<par>Company: <field type='text' kind='editable' name='Company'><code event='defaultvalue'><formula>""</formula></code></field></par>
+<par>Display name: <field type='text' kind='computed' name='DisplayName'><code event='defaultvalue'><formula>@Trim(Name + @If(Company = ""; ""; " (" + Company + ")"))</formula></code></field></par>
+</richtext></body>
+</form>

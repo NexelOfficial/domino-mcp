@@ -1,0 +1,64 @@
+# domino-mcp optional configuration.
+#
+# No configuration file is needed on a configured Notes workstation. To use one, copy this
+# file to %APPDATA%\domino-mcp\config.toml (Windows), ~/.config/domino-mcp/config.toml (Linux),
+# point DOMINO_MCP_CONFIG at it, or pass --config <file>.
+
+[domino]
+# Normally discovered automatically (PATH, registry, default install directories).
+# install_dir = "C:/Program Files/HCL/Notes"
+# Select another existing, correctly configured Notes environment.
+# notes_ini = "C:/HCL/Notes/Data/notes.ini"
+# init_args = []
+
+[cache]
+idle_timeout_seconds = 300
+max_open_databases = 32
+
+[mcp]
+max_response_bytes = 4194304
+
+[features]
+document_writes = true
+design_writes = true
+database_creation = true
+database_deletion = true
+acl_changes = true
+# design_sign and sign=true on agent_enable/agent_disable. Nothing is signed otherwise.
+signing = true
+# Agents can modify data, send mail and call external systems.
+agent_execution = false
+# document_set_item / document_remove_item on design notes (also needs design_writes). The
+# element is snapshotted first; nothing is validated, compiled or re-signed.
+raw_design_writes = false
+
+[query]
+default_limit = 100
+max_limit = 1000
+default_timeout_ms = 10000
+max_docs_scanned = 500000
+max_entries_scanned = 200000
+
+[snapshots]
+enabled = true
+# directory = "C:/Users/me/AppData/Local/domino-mcp/snapshots"
+
+[logging]
+level = "info"
+format = "text"
+# file = "C:/Users/me/AppData/Local/domino-mcp/domino-mcp.log"
+
+# Optional restrictions. Patterns use * and ? and match "server!!path" (server abbreviated,
+# lower case) or the local path.
+[policy]
+allow = []
+deny = []
+read_only = []
+
+[filesystem]
+# When set, local file import/export is limited to these directories.
+allowed_dirs = []
+
+[safety]
+# Require "confirm": true on database_delete.
+confirm_destructive = false

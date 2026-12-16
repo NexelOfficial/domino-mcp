@@ -1,0 +1,7 @@
+{
+  "database_path": "apps/contacts.nsf",
+  "query": "Form = 'Contact' and Company = ?company",
+  "arguments": { "company": "Example Ltd" },
+  "items": ["Name", "Email"],
+  "limit": 20
+}
