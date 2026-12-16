@@ -248,6 +248,7 @@ dependencies = [
  "sha2",
  "similar",
  "thiserror",
+ "toml",
  "tracing",
  "windows-sys",
 ]

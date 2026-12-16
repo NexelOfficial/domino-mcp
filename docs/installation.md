@@ -11,7 +11,22 @@
 - **To build from source:** Rust 1.85 or later with the MSVC toolchain
   (`x86_64-pc-windows-msvc`). The bindings to the C API are committed, so a build needs neither
   the C API Toolkit nor LLVM. Both are needed only to regenerate the bindings (see
-  [third_party/README.md](../third_party/README.md)).
+  [third_party/README.md](https://github.com/NexelOfficial/domino-mcp/blob/master/third_party/README.md)).
+
+## Install a release
+
+In PowerShell (Windows PowerShell 5.1 or PowerShell 7):
+
+```powershell
+irm https://nexelofficial.github.io/domino-mcp/install.ps1 | iex
+```
+
+The script downloads the latest release from GitHub, checks its SHA-256 checksum, installs
+`domino-mcp.exe` to `%LOCALAPPDATA%\Programs\domino-mcp`, adds that directory to the user
+`PATH` and runs `doctor`. Options (`-Version`, `-InstallDir`, `-NoPath`, `-AddToClaude`,
+`-SkipDoctor`, and `-ArchivePath` to install a downloaded zip offline) are described on the
+[home page](index.md#install). Read the script first if you like: it is
+[docs/install.ps1](https://github.com/NexelOfficial/domino-mcp/blob/master/docs/install.ps1).
 
 ## Build
 
@@ -59,7 +74,7 @@ password.
 
 The server speaks MCP over STDIO. Start it as `domino-mcp` or `domino-mcp serve`, with `--config`
 when you use a configuration file outside the default location. Ready-made snippets are in
-[examples/](../examples/).
+[examples/](https://github.com/NexelOfficial/domino-mcp/tree/master/examples/).
 
 **Claude Code**
 
@@ -136,7 +151,7 @@ they would in the Notes client.
 ## Configuration
 
 No configuration file is needed on a working Notes installation. To change defaults, copy
-[config.example.toml](../config.example.toml) to one of these locations, checked in this order:
+[config.example.toml](https://github.com/NexelOfficial/domino-mcp/blob/master/config.example.toml) to one of these locations, checked in this order:
 
 1. the file given with `--config <file>`;
 2. the file named by `DOMINO_MCP_CONFIG`;

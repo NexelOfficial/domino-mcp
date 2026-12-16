@@ -115,11 +115,19 @@ pub struct Manifest {
     /// design; database elements it does not list are not reported as only_in_database.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// The design types this directory holds, when a project layout maps only some of them;
+    /// database elements of other types are not reported as only_in_database. Empty: all types.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<DesignType>,
     pub elements: Vec<ManifestEntry>,
 }
 
 fn read_manifest(dir: &Path) -> Result<Manifest> {
-    let path = dir.join(MANIFEST);
+    read_manifest_at(&dir.join(MANIFEST))
+}
+
+pub(crate) fn read_manifest_at(path: &Path) -> Result<Manifest> {
+    let path = path.to_path_buf();
     let text = std::fs::read_to_string(&path).map_err(|e| io_err(&path, e))?;
     let m: Manifest = serde_json::from_str(&text).map_err(|e| DominoError::invalid(format!("{}: not a valid manifest: {e}", path.display())))?;
     if m.format != FORMAT {
@@ -131,8 +139,89 @@ fn read_manifest(dir: &Path) -> Result<Manifest> {
     Ok(m)
 }
 
+/// Which directory (relative to the source root, `/`-separated) holds each design type. Types
+/// without a directory are outside the layout: they are neither exported nor compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    dirs: HashMap<DesignType, String>,
+}
+
+impl Layout {
+    /// The layout of application_export_source: `design/<Designer-style directory>`.
+    pub fn designer() -> Layout {
+        Layout::prefixed(DESIGN_DIR)
+    }
+
+    /// The Designer-style directories (`Forms`, `Code/Agents`, ...) under `prefix` (may be
+    /// empty), for every design type.
+    pub fn prefixed(prefix: &str) -> Layout {
+        let dirs = DesignType::ALL
+            .iter()
+            .chain([&DesignType::Other])
+            .map(|t| (*t, if prefix.is_empty() { t.export_dir().to_string() } else { format!("{prefix}/{}", t.export_dir()) }))
+            .collect();
+        Layout { dirs }
+    }
+
+    /// A layout from (directory, design types) pairs. Directories must be relative, use `/` or
+    /// `\`, and contain no `.` or `..` component; a design type may appear in one directory only.
+    pub fn from_dirs<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a [DesignType])>) -> Result<Layout> {
+        let mut dirs: HashMap<DesignType, String> = HashMap::new();
+        for (dir, types) in pairs {
+            let norm = normalize_dir(dir)?;
+            for t in types {
+                if let Some(prev) = dirs.insert(*t, norm.clone()) {
+                    if prev != norm {
+                        return Err(DominoError::invalid(format!("design type {t} is mapped to two directories: '{prev}' and '{norm}'")));
+                    }
+                }
+            }
+        }
+        Ok(Layout { dirs })
+    }
+
+    pub fn dir(&self, t: DesignType) -> Option<&str> {
+        self.dirs.get(&t).map(String::as_str)
+    }
+
+    /// The mapped design types, in [`DesignType::ALL`] order (then `other`).
+    pub fn types(&self) -> Vec<DesignType> {
+        DesignType::ALL.iter().chain([&DesignType::Other]).filter(|t| self.dirs.contains_key(t)).copied().collect()
+    }
+
+    /// True when every design type is mapped.
+    pub fn is_complete(&self) -> bool {
+        DesignType::ALL.iter().chain([&DesignType::Other]).all(|t| self.dirs.contains_key(t))
+    }
+
+    /// Distinct directories with the types each holds, sorted by directory.
+    pub fn directories(&self) -> Vec<(String, Vec<DesignType>)> {
+        let mut m: BTreeMap<String, Vec<DesignType>> = BTreeMap::new();
+        for t in self.types() {
+            m.entry(self.dirs[&t].clone()).or_default().push(t);
+        }
+        m.into_iter().collect()
+    }
+
+    pub fn without(mut self, types: &[DesignType]) -> Layout {
+        self.dirs.retain(|t, _| !types.contains(t));
+        self
+    }
+}
+
+/// Normalizes a layout directory to a relative `/`-separated path without `.`/`..`.
+pub(crate) fn normalize_dir(dir: &str) -> Result<String> {
+    let d = dir.replace('\\', "/");
+    let d = d.trim_matches('/');
+    let parts: Vec<&str> = d.split('/').collect();
+    if d.is_empty() || parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") || Path::new(dir).is_absolute() || dir.contains(':') {
+        return Err(DominoError::invalid(format!("layout directory '{dir}' must be a relative path below the source root, without '.' or '..'")));
+    }
+    Ok(parts.join("/"))
+}
+
 /// Joins a manifest-relative path to the root, refusing absolute paths and `..`.
-fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
+pub(crate) fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     let p = Path::new(rel);
     if rel.is_empty() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err(DominoError::invalid(format!("manifest file name '{rel}' must be a relative path without '..'")));
@@ -147,7 +236,7 @@ fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
 /// Encodes a design name as a file name: characters Windows or POSIX reject (and `%`) become
 /// `%XX`, as do trailing dots and spaces; reserved device names get their first character
 /// encoded.
-fn encode_name(name: &str) -> String {
+pub(crate) fn encode_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for c in name.chars() {
         if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '%') || (c as u32) < 0x20 {
@@ -219,21 +308,22 @@ fn unit_file_name(e: &DesignEntry, base: &str, u: &Unit) -> String {
     format!("{base}.{}.{}", u.id, extension_for(e, &u.language))
 }
 
-/// Assigns each element a unique base name within its type directory (case-insensitively);
+/// Assigns each element a unique base name within its layout directory (case-insensitively);
 /// later duplicates get `~` and the first 8 UNID characters before the extension.
-fn base_names(elements: &[DesignEntry]) -> Vec<String> {
+fn base_names(elements: &[DesignEntry], layout: &Layout) -> Vec<String> {
     let mut used: HashSet<String> = HashSet::new();
+    let dir = |e: &DesignEntry| layout.dir(e.design_type).unwrap_or(e.design_type.export_dir()).to_string();
     elements
         .iter()
         .map(|e| {
             let mut base = encode_name(&e.name);
-            if !used.insert(format!("{}/{}", e.design_type.export_dir(), base).to_lowercase()) {
+            if !used.insert(format!("{}/{}", dir(e), base).to_lowercase()) {
                 let tag = &e.unid[..8.min(e.unid.len())];
                 base = match base.rfind('.') {
                     Some(i) if i > 0 => format!("{}~{tag}{}", &base[..i], &base[i..]),
                     _ => format!("{base}~{tag}"),
                 };
-                used.insert(format!("{}/{}", e.design_type.export_dir(), base).to_lowercase());
+                used.insert(format!("{}/{}", dir(e), base).to_lowercase());
             }
             base
         })
@@ -353,9 +443,9 @@ pub fn normalize(dxl: &str, identity: bool) -> Result<String> {
 // ---------------------------------------------------------------------------------------------
 
 /// The files of one exported element, keyed by role (`dxl`, `metadata`, `source:<unit>`).
-struct Exported {
-    entry: ManifestEntry,
-    files: Vec<(String, String, Vec<u8>)>,
+pub(crate) struct Exported {
+    pub entry: ManifestEntry,
+    pub files: Vec<(String, String, Vec<u8>)>,
 }
 
 fn files_hash(files: &[(String, Vec<u8>)]) -> String {
@@ -373,9 +463,9 @@ fn is_file_storage(u: &Unit) -> bool {
     matches!(u.storage, Storage::ScriptLib | Storage::Event { .. } | Storage::File { .. })
 }
 
-fn export_element(s: &Session, db: &Database, e: &DesignEntry, base: &str) -> Result<Exported> {
+/// Exports one element into `dir` (relative to the source root) as files named after `base`.
+pub(crate) fn export_element(s: &Session, db: &Database, e: &DesignEntry, base: &str, dir: &str) -> Result<Exported> {
     let limit = s.config.max_content_bytes.max(64 << 20);
-    let dir = format!("{DESIGN_DIR}/{}", e.design_type.export_dir());
     let note = open_full(db, e)?;
     let (all_units, designer) = units(s, db, &note, e)?;
     let native: Vec<&Unit> = all_units.iter().filter(|u| is_file_storage(u)).collect();
@@ -438,7 +528,7 @@ fn export_element(s: &Session, db: &Database, e: &DesignEntry, base: &str) -> Re
 }
 
 /// The files an entry names, read from `root`, keyed by role.
-fn read_entry_files(root: &Path, entry: &ManifestEntry) -> Result<Vec<(String, String, Vec<u8>)>> {
+pub(crate) fn read_entry_files(root: &Path, entry: &ManifestEntry) -> Result<Vec<(String, String, Vec<u8>)>> {
     let mut out = Vec::new();
     let mut read = |role: String, rel: &str| -> Result<()> {
         let p = safe_join(root, rel)?;
@@ -459,7 +549,7 @@ fn read_entry_files(root: &Path, entry: &ManifestEntry) -> Result<Vec<(String, S
     Ok(out)
 }
 
-fn role_hash(files: &[(String, String, Vec<u8>)]) -> String {
+pub(crate) fn role_hash(files: &[(String, String, Vec<u8>)]) -> String {
     files_hash(&files.iter().map(|(r, _, b)| (r.clone(), b.clone())).collect::<Vec<_>>())
 }
 
@@ -506,7 +596,23 @@ pub struct ExportSourceResult {
     pub notes: Vec<String>,
 }
 
-fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool> {
+/// Removes a file of the tree, then its directory when that is left empty (never the root).
+pub(crate) fn remove_tree_file(root: &Path, rel: &str) -> bool {
+    let Ok(path) = safe_join(root, rel) else { return false };
+    if !path.is_file() || std::fs::remove_file(&path).is_err() {
+        return false;
+    }
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if d == root || !d.starts_with(root) || std::fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+    true
+}
+
+pub(crate) fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(false);
     }
@@ -517,7 +623,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool> {
     Ok(true)
 }
 
-fn sort_key(e: &DesignEntry) -> (usize, String, String) {
+pub(crate) fn sort_key(e: &DesignEntry) -> (usize, String, String) {
     (DesignType::ALL.iter().position(|t| *t == e.design_type).unwrap_or(usize::MAX), e.name.to_lowercase(), e.unid.clone())
 }
 
@@ -532,105 +638,204 @@ fn selection(db: &Database, types: &[DesignType], selectors: &[DesignSelector]) 
     Ok(v)
 }
 
+/// Base names of the elements in the layout, assigned over the whole (mapped) design in a fixed
+/// order so that they do not depend on which elements are exported.
+pub(crate) fn layout_bases(db: &Database, layout: &Layout) -> Result<HashMap<String, String>> {
+    Ok(bases_of(&element::enumerate(db, &[])?, layout))
+}
+
+/// [`layout_bases`] from an enumeration already made.
+fn bases_of(design: &[DesignEntry], layout: &Layout) -> HashMap<String, String> {
+    let mut all: Vec<DesignEntry> = design.iter().filter(|e| layout.dir(e.design_type).is_some()).cloned().collect();
+    all.sort_by_key(sort_key);
+    all.iter().map(|e| e.unid.clone()).zip(base_names(&all, layout)).collect()
+}
+
+/// Logs the progress of a long loop at most every few seconds (remote databases and large
+/// designs take minutes; the CLI shows these lines).
+pub(crate) struct Progress {
+    what: &'static str,
+    total: usize,
+    done: usize,
+    started: std::time::Instant,
+    last: std::time::Instant,
+}
+
+impl Progress {
+    pub(crate) fn new(what: &'static str, total: usize) -> Progress {
+        let now = std::time::Instant::now();
+        Progress { what, total, done: 0, started: now, last: now }
+    }
+
+    pub(crate) fn tick(&mut self) {
+        self.done += 1;
+        if self.last.elapsed() >= std::time::Duration::from_secs(5) {
+            self.last = std::time::Instant::now();
+            let rate = self.done as f64 / self.started.elapsed().as_secs_f64().max(0.001);
+            let left = (self.total.saturating_sub(self.done)) as f64 / rate.max(0.001);
+            tracing::info!("{}: {} of {} ({:.0}%), about {:.0}s left", self.what, self.done, self.total, 100.0 * self.done as f64 / self.total.max(1) as f64, left);
+        }
+    }
+}
+
+/// Where and how [`export_into`] writes.
+pub(crate) struct ExportTarget<'a> {
+    pub root: &'a Path,
+    pub manifest_path: &'a Path,
+    pub layout: &'a Layout,
+    pub database_path: &'a str,
+    /// Keep the database section of an existing manifest (projects: the manifest is shared
+    /// through version control by people syncing with different databases).
+    pub keep_database: bool,
+}
+
+/// What [`export_into`] exports.
+pub(crate) struct ExportRequest {
+    pub chosen: Vec<DesignEntry>,
+    /// The chosen elements are the whole design in scope: the manifest is rebuilt from them,
+    /// rather than merged into the previous one.
+    pub full: bool,
+    /// Full exports: delete files the previous manifest listed that are no longer exported.
+    pub prune: bool,
+    /// Manifest entries (UNIDs, upper case) to drop when merging.
+    pub drop: HashSet<String>,
+    /// Value of the manifest's `partial` flag; None: computed as application_export_source does.
+    pub partial: Option<bool>,
+}
+
+pub(crate) struct ExportOutcome {
+    pub result: ExportSourceResult,
+    /// The manifest entries written in this run, by UNID (upper case).
+    pub exported: HashMap<String, ManifestEntry>,
+}
+
+/// Exports elements into a source tree and writes its manifest. Files are written only when
+/// their bytes change; when an element's files moved (renamed element, changed layout), the
+/// files the previous manifest listed for it are removed.
+pub(crate) fn export_into(s: &Session, db: &Database, t: &ExportTarget, mut req: ExportRequest) -> Result<ExportOutcome> {
+    let bases = layout_bases(db, t.layout)?;
+    let mut progress = Progress::new("exporting", req.chosen.len());
+    req.chosen.retain(|e| t.layout.dir(e.design_type).is_some());
+    req.chosen.sort_by_key(sort_key);
+    let previous = read_manifest_at(t.manifest_path).ok();
+    let mut notes = Vec::new();
+    let id = db.identity()?;
+    if let Some(p) = &previous {
+        if p.database.replica_id != id.replica_id {
+            notes.push(format!("the directory held an export of replica {} ({}); it now holds this database's design", p.database.replica_id, p.database.database_path));
+        }
+    }
+    let old: HashMap<String, ManifestEntry> = previous.iter().flat_map(|m| m.elements.iter().map(|e| (e.unid.to_uppercase(), e.clone()))).collect();
+    let mut entries: BTreeMap<String, ManifestEntry> =
+        if req.full { BTreeMap::new() } else { old.iter().filter(|(u, _)| !req.drop.contains(*u)).map(|(u, e)| (u.clone(), e.clone())).collect() };
+    let mut written = Vec::new();
+    let mut unchanged = 0;
+    let mut unreadable = Vec::new();
+    let mut by_rep: BTreeMap<String, usize> = BTreeMap::new();
+    let mut exported = HashMap::new();
+    let mut removed = Vec::new();
+    for e in &req.chosen {
+        let base = bases.get(&e.unid).cloned().unwrap_or_else(|| encode_name(&e.name));
+        let dir = t.layout.dir(e.design_type).unwrap_or_default();
+        progress.tick();
+        let mut x = match export_element(s, db, e, &base, dir) {
+            Ok(x) => x,
+            Err(err) => {
+                unreadable.push(Unreadable { element: e.into(), code: err.code, message: err.message });
+                continue;
+            }
+        };
+        // The previous entry of this element. Singletons (icon, About, Using) are identified by
+        // their type: they keep the manifest's UNID, which differs in every database.
+        let prev = old.get(&e.unid.to_uppercase()).or_else(|| if is_singleton(e.design_type) { old.values().find(|m| m.design_type == e.design_type) } else { None });
+        if let Some(p) = prev.filter(|_| is_singleton(e.design_type)) {
+            entries.remove(&p.unid.to_uppercase());
+            x.entry.unid = p.unid.clone();
+        }
+        for (_, rel, bytes) in &x.files {
+            if write_if_changed(&safe_join(t.root, rel)?, bytes)? {
+                written.push(rel.clone());
+            } else {
+                unchanged += 1;
+            }
+        }
+        // The element's files moved: remove the ones it no longer uses.
+        if let Some(prev) = prev {
+            let now: HashSet<String> = entry_files(&x.entry).iter().map(|f| f.to_lowercase()).collect();
+            for f in entry_files(prev) {
+                if !now.contains(&f.to_lowercase()) && remove_tree_file(t.root, &f) {
+                    removed.push(f);
+                }
+            }
+        }
+        *by_rep.entry(serde_json::to_value(x.entry.representation).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()).or_insert(0) += 1;
+        exported.insert(x.entry.unid.to_uppercase(), x.entry.clone());
+        entries.insert(x.entry.unid.to_uppercase(), x.entry);
+    }
+    // Files of the previous manifest no longer referenced (full exports, and dropped entries).
+    let keep: HashSet<String> = entries.values().flat_map(entry_files).map(|f| f.to_lowercase()).collect();
+    let stale: Vec<&ManifestEntry> = if req.full && req.prune { old.values().collect() } else { req.drop.iter().filter_map(|u| old.get(u)).collect() };
+    for f in stale.into_iter().flat_map(entry_files) {
+        if !keep.contains(&f.to_lowercase()) && !removed.iter().any(|r: &String| r.eq_ignore_ascii_case(&f)) && remove_tree_file(t.root, &f) {
+            removed.push(f);
+        }
+    }
+    let mut list: Vec<ManifestEntry> = entries.into_values().collect();
+    list.sort_by_key(|m| (DesignType::ALL.iter().position(|t| *t == m.design_type).unwrap_or(usize::MAX), m.name.to_lowercase(), m.unid.clone()));
+    let manifest = Manifest {
+        format: FORMAT.into(),
+        format_version: FORMAT_VERSION,
+        generator: format!("domino-mcp {}", env!("CARGO_PKG_VERSION")),
+        database: match previous.as_ref().filter(|_| t.keep_database) {
+            Some(p) => p.database.clone(),
+            None => SourceDatabase { database_path: t.database_path.to_string(), title: id.title, replica_id: id.replica_id, template_name: id.template_name, inherits_template: id.inherits_template },
+        },
+        partial: req.partial.unwrap_or(!req.full && previous.as_ref().is_none_or(|p| p.partial)),
+        scope: if t.layout.is_complete() { vec![] } else { t.layout.types() },
+        elements: list,
+    };
+    let text = serde_json::to_string_pretty(&manifest).map_err(|e| DominoError::internal(e.to_string()))? + "\n";
+    let mname = t.manifest_path.strip_prefix(t.root).map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|_| t.manifest_path.display().to_string());
+    if write_if_changed(t.manifest_path, text.as_bytes())? {
+        written.push(mname);
+    } else {
+        unchanged += 1;
+    }
+    if !unreadable.is_empty() {
+        notes.push("some elements could not be exported and are not in the manifest (see unreadable)".into());
+    }
+    let result = ExportSourceResult {
+        output_dir: t.root.display().to_string(),
+        manifest: t.manifest_path.display().to_string(),
+        exported: exported.len(),
+        manifest_elements: manifest.elements.len(),
+        by_representation: by_rep,
+        files_written: written,
+        files_unchanged: unchanged,
+        files_removed: removed,
+        selective: !req.full,
+        unreadable,
+        notes,
+    };
+    Ok(ExportOutcome { result, exported })
+}
+
 pub fn export_source(s: &mut Session, a: ExportSourceArgs) -> Result<ExportSourceResult> {
     let root = PathBuf::from(&a.output_dir);
     s.config.filesystem.check(&root)?;
     let selective = !a.design_types.is_empty() || !a.elements.is_empty();
     s.with_db(&a.database_path, Access::Read, |s, db| {
-        // Base names are assigned over the whole design so they do not depend on the selection.
-        let mut all = element::enumerate(db, &[])?;
-        all.sort_by_key(sort_key);
-        let bases: HashMap<String, String> = all.iter().map(|e| e.unid.clone()).zip(base_names(&all)).collect();
-        let mut chosen = selection(db, &a.design_types, &a.elements)?;
-        chosen.sort_by_key(sort_key);
-        let previous = read_manifest(&root).ok();
-        let mut notes = vec![LAYOUT_NOTE.to_string()];
-        if let Some(p) = &previous {
-            let id = db.identity()?;
-            if p.database.replica_id != id.replica_id {
-                notes.push(format!("the directory held an export of replica {} ({}); it now holds this database's design", p.database.replica_id, p.database.database_path));
-            }
-        }
-        let mut entries: BTreeMap<String, ManifestEntry> = if selective { previous.iter().flat_map(|m| m.elements.iter().map(|e| (e.unid.clone(), e.clone()))).collect() } else { BTreeMap::new() };
-        let mut written = Vec::new();
-        let mut unchanged = 0;
-        let mut unreadable = Vec::new();
-        let mut by_rep: BTreeMap<String, usize> = BTreeMap::new();
-        let mut exported = 0;
-        for e in &chosen {
-            let base = bases.get(&e.unid).cloned().unwrap_or_else(|| encode_name(&e.name));
-            let x = match export_element(s, db, e, &base) {
-                Ok(x) => x,
-                Err(err) => {
-                    unreadable.push(Unreadable { element: e.into(), code: err.code, message: err.message });
-                    continue;
-                }
-            };
-            for (_, rel, bytes) in &x.files {
-                if write_if_changed(&safe_join(&root, rel)?, bytes)? {
-                    written.push(rel.clone());
-                } else {
-                    unchanged += 1;
-                }
-            }
-            *by_rep.entry(serde_json::to_value(x.entry.representation).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()).or_insert(0) += 1;
-            exported += 1;
-            entries.insert(x.entry.unid.clone(), x.entry);
-        }
-        // Files of the previous manifest no longer referenced (full exports only).
-        let mut removed = Vec::new();
-        if !selective && a.prune {
-            if let Some(p) = &previous {
-                let keep: HashSet<String> = entries.values().flat_map(entry_files).map(|f| f.to_lowercase()).collect();
-                for f in p.elements.iter().flat_map(entry_files) {
-                    if !keep.contains(&f.to_lowercase()) {
-                        if let Ok(path) = safe_join(&root, &f) {
-                            if path.is_file() && std::fs::remove_file(&path).is_ok() {
-                                removed.push(f);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let mut list: Vec<ManifestEntry> = entries.into_values().collect();
-        list.sort_by_key(|m| (DesignType::ALL.iter().position(|t| *t == m.design_type).unwrap_or(usize::MAX), m.name.to_lowercase(), m.unid.clone()));
-        let id = db.identity()?;
-        let manifest = Manifest {
-            format: FORMAT.into(),
-            format_version: FORMAT_VERSION,
-            generator: format!("domino-mcp {}", env!("CARGO_PKG_VERSION")),
-            database: SourceDatabase { database_path: a.database_path.clone(), title: id.title, replica_id: id.replica_id, template_name: id.template_name, inherits_template: id.inherits_template },
-            partial: selective && previous.as_ref().is_none_or(|p| p.partial),
-            elements: list,
-        };
+        let layout = Layout::designer();
         let mpath = root.join(MANIFEST);
-        let text = serde_json::to_string_pretty(&manifest).map_err(|e| DominoError::internal(e.to_string()))? + "\n";
-        if write_if_changed(&mpath, text.as_bytes())? {
-            written.push(MANIFEST.into());
-        } else {
-            unchanged += 1;
-        }
-        if !unreadable.is_empty() {
-            notes.push("some elements could not be exported and are not in the manifest (see unreadable)".into());
-        }
-        Ok(ExportSourceResult {
-            output_dir: root.display().to_string(),
-            manifest: mpath.display().to_string(),
-            exported,
-            manifest_elements: manifest.elements.len(),
-            by_representation: by_rep,
-            files_written: written,
-            files_unchanged: unchanged,
-            files_removed: removed,
-            selective,
-            unreadable,
-            notes,
-        })
+        let target = ExportTarget { root: &root, manifest_path: &mpath, layout: &layout, database_path: &a.database_path, keep_database: false };
+        let chosen = selection(db, &a.design_types, &a.elements)?;
+        let mut out = export_into(s, db, &target, ExportRequest { chosen, full: !selective, prune: a.prune, drop: HashSet::new(), partial: None })?;
+        out.result.notes.insert(0, LAYOUT_NOTE.to_string());
+        Ok(out.result)
     })
 }
 
-fn entry_files(e: &ManifestEntry) -> Vec<String> {
+pub(crate) fn entry_files(e: &ManifestEntry) -> Vec<String> {
     let mut v: Vec<String> = e.units.iter().map(|u| u.file.clone()).collect();
     v.extend(e.source_filename.iter().cloned());
     v.extend(e.metadata_filename.iter().cloned());
@@ -658,9 +863,14 @@ pub enum ChangeStatus {
     OnlyInFiles,
     /// In the database only (not in the manifest).
     OnlyInDatabase,
+    /// The manifest lists the element but its files were removed; the database did not change.
+    DeletedInFiles,
+    /// The element was synced with this database before and is no longer in it; the files did
+    /// not change (only reported by project sync, which keeps per-database sync state).
+    DeletedInDatabase,
 }
 
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ElementRef {
     pub design_type: DesignType,
     pub name: String,
@@ -690,13 +900,29 @@ pub struct ElementComparison {
     pub problem: Option<String>,
 }
 
-struct Compared {
-    entry: Option<ManifestEntry>,
-    current: Option<DesignEntry>,
-    status: ChangeStatus,
-    files: Vec<(String, String, Vec<u8>)>,
-    db_files: Vec<(String, String, Vec<u8>)>,
-    problem: Option<String>,
+pub(crate) struct Compared {
+    pub entry: Option<ManifestEntry>,
+    pub current: Option<DesignEntry>,
+    pub status: ChangeStatus,
+    pub files: Vec<(String, String, Vec<u8>)>,
+    pub db_files: Vec<(String, String, Vec<u8>)>,
+    pub problem: Option<String>,
+}
+
+/// The source tree a comparison reads.
+pub(crate) struct Tree<'a> {
+    pub root: &'a Path,
+    pub layout: &'a Layout,
+    /// Per-database sync state: the hash each element had when it was last in sync with this
+    /// database (UNID upper case). When present it replaces the manifest's content_hash as the
+    /// common base, and elements it lists that left the database are deleted_in_database.
+    pub state: Option<&'a HashMap<String, String>>,
+    /// The database revision of each element when it was last in sync (UNID upper case). An
+    /// element whose revision and files are both as they were then is unchanged without being
+    /// exported, which keeps comparisons of large or remote designs fast.
+    pub revisions: Option<&'a HashMap<String, String>>,
+    /// The database's design, when the caller has already enumerated it.
+    pub design: Option<&'a [DesignEntry]>,
 }
 
 fn entry_selected(m: &ManifestEntry, types: &[DesignType], selectors: &[DesignSelector]) -> bool {
@@ -712,14 +938,30 @@ fn entry_selected(m: &ManifestEntry, types: &[DesignType], selectors: &[DesignSe
         })
 }
 
-fn compare(s: &Session, db: &Database, root: &Path, manifest: &Manifest, types: &[DesignType], selectors: &[DesignSelector]) -> Result<Vec<Compared>> {
-    let mut all = element::enumerate(db, &[])?;
+/// Whether every file an entry names is absent (as opposed to unreadable).
+fn all_files_missing(root: &Path, m: &ManifestEntry) -> bool {
+    entry_files(m).iter().all(|f| safe_join(root, f).is_ok_and(|p| !p.exists()))
+}
+
+pub(crate) fn compare(s: &Session, db: &Database, tree: &Tree, manifest: &Manifest, types: &[DesignType], selectors: &[DesignSelector]) -> Result<Vec<Compared>> {
+    let mut all = match tree.design {
+        Some(d) => d.to_vec(),
+        None => element::enumerate(db, &[])?,
+    };
     all.sort_by_key(sort_key);
-    let bases: HashMap<String, String> = all.iter().map(|e| e.unid.clone()).zip(base_names(&all)).collect();
+    let bases = bases_of(&all, tree.layout);
     let by_unid: HashMap<String, &DesignEntry> = all.iter().map(|e| (e.unid.to_uppercase(), e)).collect();
+    let in_scope = |t: DesignType| (types.is_empty() || types.contains(&t)) && tree.layout.dir(t).is_some() && (manifest.scope.is_empty() || manifest.scope.contains(&t));
+    let export_db = |cur: &DesignEntry| {
+        let base = bases.get(&cur.unid).cloned().unwrap_or_else(|| encode_name(&cur.name));
+        export_element(s, db, cur, &base, tree.layout.dir(cur.design_type).unwrap_or(cur.design_type.export_dir()))
+    };
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for m in manifest.elements.iter().filter(|m| entry_selected(m, types, selectors)) {
+    let entries: Vec<&ManifestEntry> = manifest.elements.iter().filter(|m| entry_selected(m, types, selectors) && (in_scope(m.design_type) || !selectors.is_empty())).collect();
+    let mut progress = Progress::new("comparing", entries.len());
+    for m in entries {
+        progress.tick();
         let current = by_unid
             .get(&m.unid.to_uppercase())
             .map(|e| (*e).clone())
@@ -728,19 +970,46 @@ fn compare(s: &Session, db: &Database, root: &Path, manifest: &Manifest, types: 
         if let Some(c) = &current {
             seen.insert(c.unid.to_uppercase());
         }
-        let files = match read_entry_files(root, m) {
+        let base_hash = tree.state.and_then(|st| st.get(&m.unid.to_uppercase())).unwrap_or(&m.content_hash);
+        let files = match read_entry_files(tree.root, m) {
             Ok(f) => f,
             Err(err) => {
+                if all_files_missing(tree.root, m) {
+                    // The files were removed: deleted_in_files unless the database changed too.
+                    let (status, db_files, problem) = match &current {
+                        None => (ChangeStatus::DeletedInFiles, vec![], None),
+                        Some(cur) => match export_db(cur) {
+                            Ok(x) if role_hash(&x.files) == *base_hash => (ChangeStatus::DeletedInFiles, x.files, None),
+                            Ok(x) => (ChangeStatus::Conflict, x.files, Some("the files were removed, but the element changed in the database".to_string())),
+                            Err(e) => (ChangeStatus::Conflict, vec![], Some(format!("the files were removed; cannot read the database element: {}", e.message))),
+                        },
+                    };
+                    out.push(Compared { entry: Some(m.clone()), current, status, files: vec![], db_files, problem });
+                    continue;
+                }
                 out.push(Compared { entry: Some(m.clone()), current, status: ChangeStatus::Conflict, files: vec![], db_files: vec![], problem: Some(err.message) });
                 continue;
             }
         };
         let Some(cur) = current.clone() else {
-            out.push(Compared { entry: Some(m.clone()), current: None, status: ChangeStatus::OnlyInFiles, files, db_files: vec![], problem: None });
+            // Synced with this database before, unchanged in the files: deleted in the database.
+            let status = match tree.state.and_then(|st| st.get(&m.unid.to_uppercase())) {
+                Some(h) if *h == role_hash(&files) => ChangeStatus::DeletedInDatabase,
+                _ => ChangeStatus::OnlyInFiles,
+            };
+            out.push(Compared { entry: Some(m.clone()), current: None, status, files, db_files: vec![], problem: None });
             continue;
         };
-        let base = bases.get(&cur.unid).cloned().unwrap_or_else(|| encode_name(&cur.name));
-        let db_files = match export_element(s, db, &cur, &base) {
+        // Unchanged on both sides since the last sync (same revision, same files, files where the
+        // layout puts them): no need to export the database element.
+        let key = m.unid.to_uppercase();
+        let same_revision = tree.revisions.and_then(|r| r.get(&key)).is_some_and(|r| *r == cur.revision);
+        let in_place = tree.layout.dir(m.design_type).is_some_and(|d| entry_files(m).iter().all(|f| f.rsplit_once('/').map(|(p, _)| p.eq_ignore_ascii_case(d)).unwrap_or(false)));
+        if same_revision && in_place && role_hash(&files) == *base_hash {
+            out.push(Compared { entry: Some(m.clone()), current, status: ChangeStatus::Unchanged, db_files: files.clone(), files, problem: None });
+            continue;
+        }
+        let db_files = match export_db(&cur) {
             Ok(x) => x.files,
             Err(err) => {
                 out.push(Compared { entry: Some(m.clone()), current, status: ChangeStatus::Conflict, files, db_files: vec![], problem: Some(format!("cannot read the database element: {}", err.message)) });
@@ -750,9 +1019,9 @@ fn compare(s: &Session, db: &Database, root: &Path, manifest: &Manifest, types: 
         let (fh, dh) = (role_hash(&files), role_hash(&db_files));
         let status = if fh == dh {
             ChangeStatus::Unchanged
-        } else if dh == m.content_hash {
+        } else if dh == *base_hash {
             ChangeStatus::ModifiedInFiles
-        } else if fh == m.content_hash {
+        } else if fh == *base_hash {
             ChangeStatus::ModifiedInDatabase
         } else {
             ChangeStatus::Conflict
@@ -761,18 +1030,18 @@ fn compare(s: &Session, db: &Database, root: &Path, manifest: &Manifest, types: 
     }
     // Database elements the manifest does not list, within the same scope.
     if selectors.is_empty() && !manifest.partial {
-        for e in all.iter().filter(|e| (types.is_empty() || types.contains(&e.design_type)) && !seen.contains(&e.unid.to_uppercase())) {
+        for e in all.iter().filter(|e| in_scope(e.design_type) && !seen.contains(&e.unid.to_uppercase())) {
             out.push(Compared { entry: None, current: Some(e.clone()), status: ChangeStatus::OnlyInDatabase, files: vec![], db_files: vec![], problem: None });
         }
     }
     Ok(out)
 }
 
-fn status_name(s: ChangeStatus) -> String {
+pub(crate) fn status_name(s: ChangeStatus) -> String {
     serde_json::to_value(s).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
 }
 
-fn element_ref(c: &Compared) -> ElementRef {
+pub(crate) fn element_ref(c: &Compared) -> ElementRef {
     match (&c.entry, &c.current) {
         (Some(m), _) => ElementRef { design_type: m.design_type, name: m.name.clone(), unid: m.unid.clone() },
         (None, Some(e)) => ElementRef { design_type: e.design_type, name: e.name.clone(), unid: e.unid.clone() },
@@ -780,7 +1049,7 @@ fn element_ref(c: &Compared) -> ElementRef {
     }
 }
 
-fn file_diffs(c: &Compared, max_bytes: usize) -> Vec<FileDiff> {
+pub(crate) fn file_diffs(c: &Compared, max_bytes: usize) -> Vec<FileDiff> {
     let mut out = Vec::new();
     for (role, file, bytes) in &c.files {
         let old = c.db_files.iter().find(|(r, ..)| r == role).map(|(_, _, b)| b);
@@ -851,7 +1120,8 @@ pub fn diff_source(s: &mut Session, a: DiffSourceArgs) -> Result<DiffSourceResul
     let max = a.max_diff_bytes.unwrap_or(65536).clamp(1024, 1 << 22);
     let max_results = a.max_results.unwrap_or(200).clamp(1, 5000);
     s.with_db(&a.database_path, Access::Read, |s, db| {
-        let compared = compare(s, db, &root, &manifest, &a.design_types, &a.elements)?;
+        let layout = Layout::designer();
+        let compared = compare(s, db, &Tree { root: &root, layout: &layout, state: None, revisions: None, design: None }, &manifest, &a.design_types, &a.elements)?;
         let mut summary = BTreeMap::new();
         let mut elements = Vec::new();
         let mut truncated = false;
@@ -976,11 +1246,13 @@ fn decide(status: ChangeStatus, force: bool) -> (&'static str, Option<String>) {
         ChangeStatus::Conflict => ("skip", Some("changed both in the database and in the files; pass force to import the files".into())),
         ChangeStatus::Unchanged => ("none", None),
         ChangeStatus::OnlyInDatabase => ("none", Some("not in the export; import never deletes design elements".into())),
+        ChangeStatus::DeletedInFiles => ("none", Some("the files were removed; import never deletes design elements".into())),
+        ChangeStatus::DeletedInDatabase => ("none", Some("deleted in the database".into())),
     }
 }
 
 /// Checks that the files of an entry can be imported.
-fn validate_files(c: &Compared) -> Vec<String> {
+pub(crate) fn validate_files(c: &Compared) -> Vec<String> {
     let mut out = Vec::new();
     let Some(m) = &c.entry else { return out };
     if let Some(p) = &c.problem {
@@ -1010,11 +1282,11 @@ fn text_of(bytes: &[u8], file: &str) -> Result<String> {
     String::from_utf8(bytes.to_vec()).map_err(|_| DominoError::invalid(format!("{file} is not UTF-8")))
 }
 
-struct Applied {
-    current: DesignEntry,
-    compilation: Option<CompileState>,
-    messages: Vec<String>,
-    snapshot_id: Option<String>,
+pub(crate) struct Applied {
+    pub current: DesignEntry,
+    pub compilation: Option<CompileState>,
+    pub messages: Vec<String>,
+    pub snapshot_id: Option<String>,
 }
 
 /// Imports one element's DXL onto exactly the element with `unid` (see [`import_at_unid`]).
@@ -1030,7 +1302,7 @@ fn import_text(s: &Session, db: &Database, path: &str, unid: &str, dxl: &str, co
     Ok((r.entry, r.snapshot_id))
 }
 
-fn apply(s: &Session, db: &Database, a: &ImportSourceArgs, c: &Compared) -> Result<Applied> {
+pub(crate) fn apply(s: &Session, db: &Database, a: &ImportSourceArgs, c: &Compared) -> Result<Applied> {
     let m = c.entry.as_ref().expect("entry");
     let file = |role: &str| c.files.iter().find(|(r, ..)| r == role).map(|(_, f, b)| (f.as_str(), b.as_slice()));
     let mut messages = Vec::new();
@@ -1128,7 +1400,8 @@ fn run_import(s: &mut Session, a: ImportSourceArgs, preview: bool, include_diffs
     let dry_run = a.dry_run || preview;
     let access = if dry_run { Access::Read } else { Access::Write };
     s.with_db(&a.database_path, access, |s, db| {
-        let compared = compare(s, db, &root, &manifest, &a.design_types, &a.elements)?;
+        let layout = Layout::designer();
+        let compared = compare(s, db, &Tree { root: &root, layout: &layout, state: None, revisions: None, design: None }, &manifest, &a.design_types, &a.elements)?;
         let mut warnings = Vec::new();
         let id = db.identity()?;
         if manifest.database.replica_id != id.replica_id {
@@ -1176,7 +1449,7 @@ fn run_import(s: &mut Session, a: ImportSourceArgs, preview: bool, include_diffs
                     act.snapshot_id = r.snapshot_id;
                     // Verify: the element as now stored exports to the files' content.
                     let base = encode_name(&r.current.name);
-                    act.verified = Some(match export_element(s, db, &r.current, &base) {
+                    act.verified = Some(match export_element(s, db, &r.current, &base, r.current.design_type.export_dir()) {
                         Ok(x) => {
                             let ok = role_hash(&x.files) == role_hash(&c.files);
                             if !ok {
@@ -1306,6 +1579,6 @@ mod tests {
             is_private: false,
         };
         let v = vec![mk("Main", "AAAAAAAA11", DesignType::Form), mk("main", "BBBBBBBB22", DesignType::Form), mk("main", "CCCCCCCC33", DesignType::View), mk("a.css", "DDDDDDDD44", DesignType::Stylesheet), mk("A.css", "EEEEEEEE55", DesignType::Stylesheet)];
-        assert_eq!(base_names(&v), vec!["Main", "main~BBBBBBBB", "main", "a.css", "A~EEEEEEEE.css"]);
+        assert_eq!(base_names(&v, &Layout::designer()), vec!["Main", "main~BBBBBBBB", "main", "a.css", "A~EEEEEEEE.css"]);
     }
 }

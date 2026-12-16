@@ -1,0 +1,53 @@
+# Builds domino-mcp.exe and publishes it as a GitHub release when a version tag is pushed:
+#   git tag v0.2.0 && git push origin v0.2.0
+# The installer (docs/install.ps1) downloads the `*-windows-x64.zip` asset and checks it
+# against the `.sha256` file next to it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build and publish
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --workspace --lib --bins
+      - name: Build
+        run: cargo build --release -p domino-cli
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "domino-mcp-$env:TAG-windows-x64"
+          $dir = New-Item -ItemType Directory -Force -Path "dist/$name"
+          Copy-Item target/release/domino-mcp.exe, README.md, config.example.toml -Destination $dir
+          Compress-Archive -Path $dir -DestinationPath "dist/$name.zip" -Force
+          $hash = (Get-FileHash -Algorithm SHA256 "dist/$name.zip").Hash.ToLowerInvariant()
+          Set-Content -Path "dist/$name.zip.sha256" -Value "$hash  $name.zip" -NoNewline -Encoding ascii
+          "ASSET=dist/$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
+          else
+            gh release create "$TAG" "$ASSET" "$ASSET.sha256" --title "$TAG" --generate-notes
+          fi

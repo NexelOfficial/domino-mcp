@@ -5,9 +5,8 @@ use serde::{Deserialize, Serialize};
 use super::{DesignType, classify, split_title};
 use crate::database::Database;
 use crate::error::{DominoError, ErrorCode, Result};
-use crate::lmbcs::from_lmbcs_z;
+use crate::lmbcs::{from_lmbcs, from_lmbcs_z};
 use crate::note::{Note, NoteRef};
-use crate::ops::search::note_ids_by_class;
 use crate::runtime::api;
 use crate::time;
 use crate::util::{note_id_hex, parse_note_id, parse_unid, unid_hex};
@@ -97,17 +96,20 @@ pub struct DesignEntry {
 }
 
 pub fn language_of(t: DesignType, note: &Note) -> Option<String> {
+    let assist = note.get("$AssistType").and_then(|v| v.as_list().first().and_then(|s| s.parse::<f64>().ok()));
+    language_for(t, assist)
+}
+
+/// The source language of a design type; agents need their `$AssistType`.
+fn language_for(t: DesignType, assist_type: Option<f64>) -> Option<String> {
     let s = match t {
-        DesignType::Agent => {
-            let at = note.get("$AssistType").and_then(|v| v.as_list().first().and_then(|s| s.parse::<f64>().ok()));
-            match at.map(|v| v as i64 as u16) {
-                Some(SIG_ACTION_LOTUSSCRIPT) => "lotusscript",
-                Some(SIG_ACTION_FORMULA) | Some(SIG_ACTION_FORMULAONLY) | Some(0) | Some(1) | Some(2) => "formula",
-                Some(SIG_ACTION_JAVA) | Some(SIG_ACTION_JAVAAGENT) => "java",
-                Some(_) => "simple_action",
-                None => return None,
-            }
-        }
+        DesignType::Agent => match assist_type.map(|v| v as i64 as u16) {
+            Some(SIG_ACTION_LOTUSSCRIPT) => "lotusscript",
+            Some(SIG_ACTION_FORMULA) | Some(SIG_ACTION_FORMULAONLY) | Some(0) | Some(1) | Some(2) => "formula",
+            Some(SIG_ACTION_JAVA) | Some(SIG_ACTION_JAVAAGENT) => "java",
+            Some(_) => "simple_action",
+            None => return None,
+        },
         DesignType::ScriptLibrary | DesignType::DatabaseScript => "lotusscript",
         DesignType::JavascriptLibrary => "javascript",
         DesignType::ServerJavascriptLibrary => "server_javascript",
@@ -119,12 +121,25 @@ pub fn language_of(t: DesignType, note: &Note) -> Option<String> {
     Some(s.to_string())
 }
 
-/// Builds the summary of an open design note.
-pub fn entry(note: &Note) -> DesignEntry {
-    let title = note.get_text("$TITLE", "|").unwrap_or_default();
-    let flags = note.get_text("$Flags", "").unwrap_or_default();
-    let class = note.class();
-    let design_type = classify(class, &flags);
+/// What a [`DesignEntry`] is built from: an open note, or a search match and its summary.
+struct EntrySource {
+    title: Option<String>,
+    flags: Option<String>,
+    flags_ext: Option<String>,
+    comment: Option<String>,
+    class_item: Option<String>,
+    assist_type: Option<f64>,
+    class: u16,
+    note_id: u32,
+    unid: domino_sys::UNID,
+    modified: domino_sys::TIMEDATE,
+    oid: domino_sys::ORIGINATORID,
+}
+
+fn build_entry(src: EntrySource) -> DesignEntry {
+    let title = src.title.unwrap_or_default();
+    let flags = src.flags.unwrap_or_default();
+    let design_type = classify(src.class, &flags);
     let (mut name, mut aliases) = split_title(&title);
     if design_type == DesignType::DatabaseIcon {
         // The icon note's $TITLE holds the database title and template information.
@@ -145,15 +160,15 @@ pub fn entry(note: &Note) -> DesignEntry {
         name,
         aliases,
         design_type,
-        note_id: note_id_hex(note.id()),
-        unid: unid_hex(&note.unid()),
-        note_class: class,
-        flags_ext: note.get_text("$FlagsExt", "").unwrap_or_default(),
-        modified: time::to_iso(&note.modified()),
-        revision: note.revision(),
-        comment: non_empty(note.get_text("$Comment", "\n")),
-        language: language_of(design_type, note),
-        inherits_from: non_empty(note.get_text("$Class", ", ")),
+        note_id: note_id_hex(src.note_id),
+        unid: unid_hex(&src.unid),
+        note_class: src.class,
+        flags_ext: src.flags_ext.unwrap_or_default(),
+        modified: time::to_iso(&src.modified),
+        revision: format!("{}-{:08X}{:08X}", src.oid.Sequence, src.oid.SequenceTime.Innards[1], src.oid.SequenceTime.Innards[0]),
+        comment: non_empty(src.comment),
+        language: language_for(design_type, src.assist_type),
+        inherits_from: non_empty(src.class_item),
         prohibit_design_refresh: flags.contains('P'),
         hidden_from_notes: flags.contains('n') || flags.contains('0'),
         hidden_from_web: flags.contains('w'),
@@ -162,7 +177,154 @@ pub fn entry(note: &Note) -> DesignEntry {
     }
 }
 
-/// Note class mask for a set of design types (all design classes when empty).
+/// Builds the summary of an open design note.
+pub fn entry(note: &Note) -> DesignEntry {
+    build_entry(EntrySource {
+        title: note.get_text("$TITLE", "|"),
+        flags: note.get_text("$Flags", ""),
+        flags_ext: note.get_text("$FlagsExt", ""),
+        comment: note.get_text("$Comment", "\n"),
+        class_item: note.get_text("$Class", ", "),
+        assist_type: note.get("$AssistType").and_then(|v| v.as_list().first().and_then(|s| s.parse::<f64>().ok())),
+        class: note.class(),
+        note_id: note.id(),
+        unid: note.unid(),
+        modified: note.modified(),
+        oid: note.oid(),
+    })
+}
+
+/// The summary items of a search match: an ITEM_TABLE, one ITEM (name and value length) per
+/// item, then each item's name and value; a value starts with its data type WORD.
+struct Summary {
+    items: Vec<(String, u16, Vec<u8>)>,
+}
+
+impl Summary {
+    fn parse(buf: &[u8]) -> Summary {
+        let word = |at: usize| buf.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+        let mut items = Vec::new();
+        let Some(count) = word(2) else { return Summary { items } };
+        let mut heads = Vec::new();
+        for i in 0..count as usize {
+            match (word(4 + i * 4), word(6 + i * 4)) {
+                (Some(n), Some(v)) => heads.push((n as usize, v as usize)),
+                _ => return Summary { items },
+            }
+        }
+        let mut at = 4 + count as usize * 4;
+        for (nlen, vlen) in heads {
+            let (Some(name), Some(value)) = (buf.get(at..at + nlen), buf.get(at + nlen..at + nlen + vlen)) else { break };
+            at += nlen + vlen;
+            if value.len() >= 2 {
+                items.push((from_lmbcs(name).to_ascii_lowercase(), u16::from_le_bytes([value[0], value[1]]), value[2..].to_vec()));
+            }
+        }
+        Summary { items }
+    }
+
+    fn value(&self, name: &str) -> Option<(u16, &[u8])> {
+        let n = name.to_ascii_lowercase();
+        self.items.iter().find(|(k, ..)| *k == n).map(|(_, t, v)| (*t, v.as_slice()))
+    }
+
+    fn text(&self, name: &str, sep: &str) -> Option<String> {
+        let (t, v) = self.value(name)?;
+        match t as u32 {
+            domino_sys::TYPE_TEXT => Some(from_lmbcs(v)),
+            domino_sys::TYPE_TEXT_LIST => {
+                let n = u16::from_le_bytes([*v.first()?, *v.get(1)?]) as usize;
+                let mut at = 2 + n * 2;
+                let mut parts = Vec::with_capacity(n);
+                for i in 0..n {
+                    let len = u16::from_le_bytes([*v.get(2 + i * 2)?, *v.get(3 + i * 2)?]) as usize;
+                    parts.push(from_lmbcs(v.get(at..at + len)?));
+                    at += len;
+                }
+                Some(parts.join(sep))
+            }
+            _ => None,
+        }
+    }
+
+    fn number(&self, name: &str) -> Option<f64> {
+        let (t, v) = self.value(name)?;
+        let f = |b: &[u8]| b.get(..8).map(|x| f64::from_le_bytes(x.try_into().unwrap_or([0; 8])));
+        match t as u32 {
+            domino_sys::TYPE_NUMBER => f(v),
+            // RANGE header (ListEntries, RangeEntries), then the numbers.
+            domino_sys::TYPE_NUMBER_RANGE => f(v.get(4..)?),
+            domino_sys::TYPE_TEXT | domino_sys::TYPE_TEXT_LIST => self.text(name, ",").and_then(|s| s.split(',').next().and_then(|x| x.trim().parse().ok())),
+            _ => None,
+        }
+    }
+}
+
+struct EnumCtx {
+    out: Vec<DesignEntry>,
+}
+
+unsafe extern "C" fn enum_cb(ctx: *mut std::ffi::c_void, m: *mut domino_sys::SEARCH_MATCH, summary: *mut domino_sys::ITEM_TABLE) -> u16 {
+    // SAFETY: ctx is the EnumCtx passed to NSFSearch; the match may be unaligned; the summary
+    // buffer holds SummaryLength bytes.
+    let ctx = unsafe { &mut *(ctx as *mut EnumCtx) };
+    let sm = unsafe { std::ptr::read_unaligned(m) };
+    if sm.SERetFlags as u32 & domino_sys::SE_FMATCH == 0 {
+        return 0;
+    }
+    let buf = if summary.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(summary as *const u8, sm.SummaryLength as usize) } };
+    let s = Summary::parse(buf);
+    ctx.out.push(build_entry(EntrySource {
+        title: s.text("$TITLE", "|"),
+        flags: s.text("$Flags", ""),
+        flags_ext: s.text("$FlagsExt", ""),
+        comment: s.text("$Comment", "\n"),
+        class_item: s.text("$Class", ", "),
+        assist_type: s.number("$AssistType"),
+        class: sm.NoteClass,
+        note_id: sm.ID.NoteID,
+        unid: domino_sys::UNID { File: sm.OriginatorID.File, Note: sm.OriginatorID.Note },
+        modified: sm.ID.Note,
+        oid: sm.OriginatorID,
+    }));
+    0
+}
+
+/// Design notes of the classes in `class` with their summaries, in one search (a single
+/// streamed request for remote databases, instead of opening each note).
+fn search_entries(db: &Database, class: u16) -> Result<Vec<DesignEntry>> {
+    let mut ctx = EnumCtx { out: Vec::new() };
+    let mut until = domino_sys::TIMEDATE::default();
+    // SAFETY: valid db handle; no formula selects every note of the class; the callback only
+    // touches ctx during the call.
+    let st = unsafe {
+        api().NSFSearch(db.handle(), 0, std::ptr::null_mut(), domino_sys::SEARCH_SUMMARY as u16, class, std::ptr::null_mut(), Some(enum_cb), &mut ctx as *mut EnumCtx as *mut std::ffi::c_void, &mut until)
+    };
+    if st != 0 {
+        return Err(DominoError::native(st, "cannot enumerate design elements"));
+    }
+    // Search matches do not carry NOTE_CLASS_DEFAULT; mark the default note of each class (the
+    // default form and view, the icon, About and Using documents) as an open note reports it.
+    let mut defaults = Vec::new();
+    for c in [domino_sys::NOTE_CLASS_FORM, domino_sys::NOTE_CLASS_VIEW, domino_sys::NOTE_CLASS_FILTER, domino_sys::NOTE_CLASS_FIELD, domino_sys::NOTE_CLASS_INFO, domino_sys::NOTE_CLASS_HELP, domino_sys::NOTE_CLASS_ICON] {
+        if class as u32 & c == 0 {
+            continue;
+        }
+        let mut id: u32 = 0;
+        // SAFETY: valid db handle and output pointer.
+        if unsafe { api().NSFDbGetSpecialNoteID(db.handle(), (domino_sys::SPECIAL_ID_NOTE | c) as u16, &mut id) } == 0 && id != 0 {
+            defaults.push(id);
+        }
+    }
+    let default_bit = domino_sys::NOTE_CLASS_DEFAULT as u16;
+    for e in &mut ctx.out {
+        if parse_note_id(&e.note_id).is_some_and(|id| defaults.contains(&id)) {
+            e.note_class |= default_bit;
+        }
+    }
+    Ok(ctx.out)
+}
+
 pub fn class_mask(types: &[DesignType]) -> u16 {
     if types.is_empty() || types.contains(&DesignType::Other) {
         return DESIGN_CLASSES;
@@ -172,14 +334,8 @@ pub fn class_mask(types: &[DesignType]) -> u16 {
 
 /// Lists design elements, optionally restricted to the given types.
 pub fn enumerate(db: &Database, types: &[DesignType]) -> Result<Vec<DesignEntry>> {
-    let mut out = Vec::new();
-    for id in note_ids_by_class(db, class_mask(types))? {
-        let Ok(note) = Note::open(db, &NoteRef::Id(id), domino_sys::OPEN_SUMMARY) else { continue };
-        let e = entry(&note);
-        if types.is_empty() || types.contains(&e.design_type) {
-            out.push(e);
-        }
-    }
+    let mut out = search_entries(db, class_mask(types))?;
+    out.retain(|e| types.is_empty() || types.contains(&e.design_type));
     out.sort_by(|a, b| (a.design_type.as_str(), a.name.to_lowercase()).cmp(&(b.design_type.as_str(), b.name.to_lowercase())));
     Ok(out)
 }

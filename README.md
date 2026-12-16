@@ -11,6 +11,10 @@ the application design, including source code.
 - **Your identity.** It uses the installation's notes.ini, user ID and connection documents. The
   native security model decides what you may do.
 - **STDIO.** stdout carries only MCP messages. Logs go to stderr or a file.
+- **Git for Notes applications.** A project ties a source tree to a database and syncs the two,
+  once or continuously, so the design can live in Git.
+
+Documentation: <https://nexelofficial.github.io/domino-mcp/>
 
 ## Status
 
@@ -30,6 +34,14 @@ is not available. [compatibility.md](docs/compatibility.md) lists what has and h
 
 ## Quick start
 
+Install the latest release (Windows x64, with a 64-bit Notes client or Domino server installed):
+
+```powershell
+irm https://nexelofficial.github.io/domino-mcp/install.ps1 | iex
+```
+
+Or build from source:
+
 ```sh
 cargo build --release
 target/release/domino-mcp doctor
@@ -43,7 +55,7 @@ MCP clients, authentication, remote servers and configuration.
 
 ## Tools
 
-107 tools: 51 read-only, 48 that write and 8 destructive. MCP annotations say which is which.
+110 tools: 52 read-only, 50 that write and 8 destructive. MCP annotations say which is which.
 Every database-scoped tool takes `database_path`: a path relative to the data directory, an
 absolute local path, or `server!!path`.
 
@@ -60,10 +72,11 @@ absolute local path, or `server!!path`.
 | Forms and views | `form_list_fields`, `form_add_field`, `form_update_event`, `view_get_columns`, `view_add_column`, `view_update_selection_formula` |
 | Applications | `application_analyze`, `application_get_dependency_graph`, `application_validate_design`, `application_get_field_usage`, `application_compile` |
 | Source control | `application_export_source`, `application_diff`, `application_import_preview`, `application_import_source` |
+| Projects | `project_init`, `project_status`, `project_sync` |
 | Agents | `agent_get_info`, `agent_compile`, `agent_enable`, `agent_disable`, `agent_run` (opt-in) |
 
 The full reference, with every parameter, is in [docs/mcp-tools.md](docs/mcp-tools.md). It is
-generated with `domino-mcp tools --markdown`.
+generated with `domino-mcp docs` (`scripts/gen-docs.ps1`).
 
 ## Safety model
 
@@ -116,13 +129,32 @@ element by element, with revision checks, compilation and verification.
 domino-mcp never runs Git, never commits, and does not claim compatibility with Domino Designer's
 on-disk project format. See [source-control.md](docs/source-control.md).
 
+## Projects and sync
+
+A project (`domino-project.toml`) ties a source tree, typically a Git working copy, to a
+database. It chooses which directory holds which design types (`"Forms" = "form"`,
+`"Resources/Files" = "file_resource"`, ...) and syncs files and database in either direction:
+
+```sh
+domino-mcp project init --database apps/crm.nsf   # write domino-project.toml, export into src/
+domino-mcp project status                         # what differs, and what a sync would do
+domino-mcp project sync --watch                   # push changes to the database as you save
+```
+
+New files dropped into a layout directory (`.lss`, `.js`, `.css`, `.xsp`, `.dxl`, resources)
+become new elements. Per-database sync state lets the same committed files be synced with each
+developer's own copy of the application (`DOMINO_PROJECT_DATABASE`). Conflicts, deletions and
+watch mode are described in [projects.md](docs/projects.md).
+
 ## Documentation
 
 | Document | Contents |
 |---|---|
 | [installation.md](docs/installation.md) | Requirements, build, `doctor`, MCP client setup, authentication, configuration reference |
 | [mcp-tools.md](docs/mcp-tools.md) | Every tool and parameter (generated) |
+| [reference/cli.md](docs/reference/cli.md), [reference/project-file.md](docs/reference/project-file.md) | Every command and project setting (generated) |
 | [design-elements.md](docs/design-elements.md) | Design types, identification, representations, source units, compilation, signing, capability matrix |
+| [projects.md](docs/projects.md) | Projects: layout, sync directions, conflicts, watch mode, Git workflow |
 | [source-control.md](docs/source-control.md) | Export layout, manifest, normalization, diff statuses, import rules |
 | [architecture.md](docs/architecture.md) | Crates, runtime loading, worker thread, handle cache, response envelope, error codes, write safety |
 | [api-mapping.md](docs/api-mapping.md) | Which C API functions each tool uses |

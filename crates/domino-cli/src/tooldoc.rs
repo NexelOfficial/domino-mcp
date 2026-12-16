@@ -1,5 +1,5 @@
-//! Markdown reference of the registered tools (`domino-mcp tools --markdown`), the source of
-//! docs/mcp-tools.md.
+//! Markdown reference of the registered tools (`domino-mcp tools --markdown`, and
+//! docs/mcp-tools.md through `domino-mcp docs`).
 
 use std::fmt::Write;
 
@@ -18,6 +18,7 @@ const GROUPS: &[(&str, &str)] = &[
     ("design", "Design elements"),
     ("form", "Form structure"),
     ("application", "Applications and source control"),
+    ("project", "Projects and sync"),
     ("agent", "Agents"),
 ];
 
@@ -97,13 +98,13 @@ fn object_of(v: &Value) -> Option<&Map<String, Value>> {
     v.get("anyOf").and_then(Value::as_array).and_then(|alts| alts.iter().find_map(object_of))
 }
 
-fn rows(out: &mut String, schema: &Map<String, Value>, prefix: &str, depth: usize) {
+pub fn rows(out: &mut String, schema: &Map<String, Value>, prefix: &str, depth: usize) {
     let required: Vec<&str> = schema.get("required").and_then(Value::as_array).map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     let Some(props) = schema.get("properties").and_then(Value::as_object) else { return };
     for (name, p) in props {
         let mut desc = p.get("description").and_then(Value::as_str).map(one_line).unwrap_or_default();
         if let Some(d) = p.get("default") {
-            let empty = d.is_null() || d.as_array().is_some_and(|a| a.is_empty()) || d.as_object().is_some_and(|o| o.is_empty());
+            let empty = d.is_null() || d.is_object() || d.as_array().is_some_and(|a| a.is_empty());
             if !empty && !desc.to_lowercase().contains("default") {
                 let _ = write!(desc, "{}Default: `{d}`.", if desc.is_empty() { "" } else { " " });
             }
@@ -125,7 +126,7 @@ pub fn markdown(registry: &Registry) -> String {
     let _ = writeln!(out, "# MCP tools\n");
     let _ = writeln!(
         out,
-        "Generated from the tool registry with `domino-mcp tools --markdown`; regenerate it after changing a tool. \
+        "Generated from the tool registry by `domino-mcp docs` (scripts/gen-docs.ps1); regenerate it after changing a tool. \
          {} tools. Every database-scoped tool takes `database_path` (a local path relative to the Notes data \
          directory, an absolute path, or `server!!path`). Responses use the envelope described in \
          [architecture.md](architecture.md#responses).\n",

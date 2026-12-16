@@ -1,6 +1,8 @@
 //! `domino-mcp`: native HCL Domino MCP server and diagnostics CLI.
 
+mod docs;
 mod doctor;
+mod project;
 mod tooldoc;
 
 use std::io::Write as _;
@@ -50,6 +52,17 @@ enum Command {
         /// Print the Markdown tool reference (docs/mcp-tools.md).
         #[arg(long, conflicts_with = "json")]
         markdown: bool,
+    },
+    /// Projects: sync a source tree (for example a Git working copy) with a database.
+    Project {
+        #[command(subcommand)]
+        command: project::ProjectCommand,
+    },
+    /// Write the generated documentation pages (tool, CLI and project file reference).
+    Docs {
+        /// The documentation directory.
+        #[arg(long, default_value = "docs")]
+        out: PathBuf,
     },
     /// Run one tool outside MCP and print the JSON response.
     Call {
@@ -123,6 +136,26 @@ fn main() -> ExitCode {
                 println!("\n{} tools", registry.tools().len());
             }
             ExitCode::SUCCESS
+        }
+        Command::Project { command } => {
+            // info: progress of long exports and comparisons (large or remote designs).
+            init_logging(&loaded.logging, cli.log_level.as_deref().or(Some("warn,domino_core::ops::srcctl=info,domino_core::ops::project=info")));
+            project::run(loaded, command)
+        }
+        Command::Docs { out } => {
+            let registry = Registry::new(loaded.server.clone());
+            match docs::write_all(&registry, &out) {
+                Ok(files) => {
+                    for f in files {
+                        println!("{f}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Command::Call { tool, input, args } => {
             init_logging(&loaded.logging, cli.log_level.as_deref().or(Some("warn")));

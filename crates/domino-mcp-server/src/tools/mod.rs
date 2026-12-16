@@ -7,6 +7,7 @@ mod application;
 mod database;
 mod design;
 mod document;
+mod project;
 mod runtime;
 mod search;
 mod source;
@@ -27,6 +28,7 @@ pub fn register_all(r: &mut Registry) {
     analysis::register(r);
     application::register(r);
     srcctl::register(r);
+    project::register(r);
     agent::register(r);
     structure::register(r);
     view::register(r);

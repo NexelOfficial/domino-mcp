@@ -1,0 +1,76 @@
+# Builds the documentation site and deploys it to GitHub Pages (Settings > Pages > Source:
+# GitHub Actions). The reference pages are regenerated from the code with `domino-mcp docs`,
+# which needs a Windows build; the site itself is built with MkDocs on Linux.
+name: Docs
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths: ["docs/**", "mkdocs.yml", "crates/**", ".github/workflows/docs.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  generate:
+    name: Generate reference pages
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate
+        run: cargo run --quiet -p domino-cli -- docs --out docs
+      - name: Check that the committed pages are current
+        shell: bash
+        run: |
+          if ! git diff --quiet -- docs; then
+            echo "::warning::The generated docs differ from the committed ones; run scripts/gen-docs.ps1 and commit."
+            git diff --stat -- docs
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-docs
+          path: |
+            docs/mcp-tools.md
+            docs/reference/
+
+  build:
+    name: Build site
+    needs: generate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: generated-docs
+          path: docs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "mkdocs-material>=9.5,<10"
+      - run: mkdocs build --strict
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

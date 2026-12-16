@@ -14,7 +14,7 @@ NRPC stack, with the identity and connection documents of the local Notes instal
 | `domino-core` | Safe wrappers (runtime, database, note, item, ACL, view, DXL, formula, ID table, memory) and the operations behind every tool (`ops/*`). Owns the worker thread and the handle cache. |
 | `domino-mcp-server` | MCP layer: the tool registry, the tool registrations (`tools/*`), the configuration file, and the STDIO server (rmcp). |
 | `domino-cli` | The `domino-mcp` binary: `serve` (default), `doctor`, `version`, `capabilities`, `tools`, `call`. |
-| `tools/gen-bindings` | Development tool that regenerates `domino-sys` bindings from the Toolkit headers (see [third_party/README.md](../third_party/README.md)). |
+| `tools/gen-bindings` | Development tool that regenerates `domino-sys` bindings from the Toolkit headers (see [third_party/README.md](https://github.com/NexelOfficial/domino-mcp/blob/master/third_party/README.md)). |
 
 ## Runtime discovery and loading
 

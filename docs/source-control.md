@@ -5,6 +5,8 @@ kept in Git or any other version control system. `application_diff`,
 `application_import_preview` and `application_import_source` compare such a directory with a
 database and bring changes back. domino-mcp never runs Git and does not need it installed. It
 never commits, pushes or modifies a repository: version control works on the exported files.
+[Projects](projects.md) build on this format with a configurable directory layout, new-file
+discovery and two-way sync.
 
 The layout is modeled on Domino Designer's on-disk projects, but it is **not** a Designer project
 and Designer cannot open it as one.
@@ -97,6 +99,9 @@ Notes on the fields:
 - **`partial`** is set when only selective exports (`design_types` or `elements`) were made into
   the directory. It then does not list the whole design, and database elements it does not list
   are not reported as `only_in_database`.
+- **`scope`** lists the design types the directory holds when a [project](projects.md) layout
+  maps only some of them. Database elements of other types are not reported as
+  `only_in_database`. It is omitted when every type is mapped.
 - **No timestamps.** The manifest contains no export times.
 
 ## Deterministic output
@@ -141,6 +146,8 @@ of the design (`prune`, default true). Files the manifest never listed are left 
 | `conflict` | Both changed, differently (or a file could not be read). |
 | `only_in_files` | The element is not in the database. |
 | `only_in_database` | The element is not in the manifest (not reported for partial exports). |
+| `deleted_in_files` | The manifest lists the element, its files were removed, and the database did not change. |
+| `deleted_in_database` | Project sync only: the element was in sync with this database before and is gone from it, and the files did not change. |
 
 Elements are matched by UNID. The icon, About and Using documents are matched by type.
 
@@ -152,7 +159,8 @@ Elements are matched by UNID. The icon, About and Using documents are matched by
   elements.
 - **Skips database changes.** It skips `modified_in_database` and `conflict` elements unless
   `force=true`, which overwrites the database's changes.
-- **Never deletes.** `only_in_database` elements are only counted.
+- **Never deletes.** `only_in_database` and `deleted_in_files` elements are only counted.
+  (Project sync can propagate deletions; see [projects.md](projects.md).)
 - **DXL files** go through the native DXL importer, with documents, ACL and database properties
   ignored. Each element lands on exactly its UNID, whether it is updated or created, including in
   a new database. For Designer DXL, items the format cannot carry (field placeholders, `$ACTIONS`,

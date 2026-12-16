@@ -1,0 +1,58 @@
+site_name: domino-mcp
+site_description: Native HCL Notes/Domino MCP server and Git sync for Notes applications
+site_url: https://nexelofficial.github.io/domino-mcp/
+repo_url: https://github.com/NexelOfficial/domino-mcp
+repo_name: NexelOfficial/domino-mcp
+edit_uri: edit/master/docs/
+docs_dir: docs
+strict: true
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.instant
+    - search.highlight
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Light mode
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+nav:
+  - Home: index.md
+  - Guides:
+      - Installation: installation.md
+      - Projects and sync: projects.md
+      - Source export and import: source-control.md
+      - Design elements: design-elements.md
+  - Reference:
+      - MCP tools: mcp-tools.md
+      - Command line: reference/cli.md
+      - Project file: reference/project-file.md
+      - C API mapping: api-mapping.md
+  - Internals:
+      - Architecture: architecture.md
+      - Compatibility: compatibility.md
+
+validation:
+  links:
+    not_found: warn
+    anchors: warn
