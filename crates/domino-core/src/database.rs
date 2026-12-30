@@ -1,7 +1,7 @@
 //! Native database handles and database-level metadata.
 
 use domino_sys::{BUILDVERSION, DBREPLICAINFO, DHANDLE, TIMEDATE};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::database_path::DatabasePath;
 use crate::error::{DominoError, ErrorCode, Result, check};
@@ -141,6 +141,19 @@ impl Database {
         Ok(ri)
     }
 
+    /// Sets the replication state (`NSFDbReplicaInfoSet`), keeping the replica ID, cutoff
+    /// settings and the other replication flags. Writes nothing when the state is already set.
+    pub fn set_replication_state(&self, state: ReplicationState) -> Result<()> {
+        let mut ri = self.replica_info()?;
+        let flags = state.apply(ri.Flags);
+        if flags == ri.Flags {
+            return Ok(());
+        }
+        ri.Flags = flags;
+        // SAFETY: valid handle and a struct filled by NSFDbReplicaInfoGet.
+        check(unsafe { api().NSFDbReplicaInfoSet(self.handle, &mut ri) }, || "NSFDbReplicaInfoSet".into())
+    }
+
     pub fn db_id(&self) -> Result<TIMEDATE> {
         let mut id = TIMEDATE::default();
         // SAFETY: valid output struct.
@@ -253,6 +266,7 @@ impl Database {
             template_name: non_empty(parse(domino_sys::INFOPARSE_CLASS)),
             inherits_template: non_empty(parse(domino_sys::INFOPARSE_DESIGN_CLASS)),
             replica_id: timedate_id_hex(&replica.ID),
+            replication_state: ReplicationState::from_flags(replica.Flags),
             database_id: timedate_id_hex(&dbid),
             created: time::to_iso(&dbid),
             data_modified: time::to_iso(&data_mod),
@@ -313,6 +327,8 @@ pub struct DatabaseInfo {
     /// Template the design inherits from (`INFOPARSE_DESIGN_CLASS`).
     pub inherits_template: Option<String>,
     pub replica_id: String,
+    /// Whether this database replicates with its other replicas.
+    pub replication_state: ReplicationState,
     pub database_id: String,
     /// Creation time derived from the database ID (which is a creation timestamp).
     pub created: Option<String>,
@@ -327,6 +343,44 @@ pub struct DatabaseInfo {
     pub document_count: Option<usize>,
     pub effective_access: AccessInfo,
     pub options: Option<DatabaseOptions>,
+}
+
+/// Whether a database replicates, from the `REPLFLG_*` bits of its replica info. The state
+/// belongs to this one replica; other replicas keep their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplicationState {
+    /// The database replicates.
+    Enabled,
+    /// Temporarily disabled, as "Temporarily disable replication" in the Notes client does.
+    Disabled,
+    /// Marked as never to be replicated. The Notes client cannot clear this mark.
+    Never,
+}
+
+impl ReplicationState {
+    const MASK: u16 = (domino_sys::REPLFLG_DISABLE | domino_sys::REPLFLG_NEVER_REPLICATE) as u16;
+
+    /// `Never` wins when both bits are set.
+    pub fn from_flags(flags: u16) -> Self {
+        if flags & domino_sys::REPLFLG_NEVER_REPLICATE as u16 != 0 {
+            Self::Never
+        } else if flags & domino_sys::REPLFLG_DISABLE as u16 != 0 {
+            Self::Disabled
+        } else {
+            Self::Enabled
+        }
+    }
+
+    /// `flags` with this state; every bit that is not part of the state is kept.
+    pub fn apply(self, flags: u16) -> u16 {
+        let bits = match self {
+            Self::Enabled => 0,
+            Self::Disabled => domino_sys::REPLFLG_DISABLE as u16,
+            Self::Never => domino_sys::REPLFLG_NEVER_REPLICATE as u16,
+        };
+        flags & !Self::MASK | bits
+    }
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -440,6 +494,26 @@ impl DatabaseOptions {
         Self {
             raw: format!("0x{bits:08X}"),
             set: DB_OPTION_NAMES.iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| n.to_string()).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReplicationState::{self, *};
+
+    #[test]
+    fn replication_state_flags() {
+        assert_eq!(ReplicationState::from_flags(0), Enabled);
+        assert_eq!(ReplicationState::from_flags(0x0004), Disabled);
+        assert_eq!(ReplicationState::from_flags(0x0100), Never);
+        assert_eq!(ReplicationState::from_flags(0x0104), Never);
+        for state in [Enabled, Disabled, Never] {
+            // Low priority, do-not-catalog and ignore-deletes survive every change.
+            let flags = state.apply(0xC050 | 0x0104);
+            assert_eq!(ReplicationState::from_flags(flags), state);
+            assert_eq!(flags & !0x0104, 0xC050);
+            assert_eq!(state.apply(flags), flags);
         }
     }
 }

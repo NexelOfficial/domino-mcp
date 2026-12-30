@@ -5,7 +5,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use super::DbArgs;
-use crate::database::{Database, DatabaseInfo};
+use crate::database::{Database, DatabaseInfo, ReplicationState};
 use crate::database_path::DatabasePath;
 use crate::error::{DominoError, ErrorCode, Result, check};
 use crate::lmbcs::to_lmbcs_z;
@@ -180,6 +180,9 @@ pub struct CreateArgs {
     pub title: Option<String>,
     /// Access level of `-Default-` (default `no_access`).
     pub default_access: Option<String>,
+    /// Replication state of the new database: `enabled` (default), `disabled` (temporarily) or
+    /// `never`.
+    pub replication_state: Option<ReplicationState>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -201,6 +204,9 @@ pub fn create(s: &mut Session, a: CreateArgs) -> Result<CreateResult> {
     if let Some(t) = &a.title {
         db.set_info_fields(&[(domino_sys::INFOPARSE_TITLE, t)])?;
     }
+    if let Some(state) = a.replication_state {
+        db.set_replication_state(state)?;
+    }
     Ok(CreateResult { created: true, info: db.info()? })
 }
 
@@ -220,6 +226,9 @@ pub struct CreateFromTemplateArgs {
     pub include_documents: bool,
     /// `-Default-` access when the template ACL does not define one (default `no_access`).
     pub default_access: Option<String>,
+    /// Replication state of the new database: `enabled`, `disabled` (temporarily) or `never`.
+    /// Omit to keep what the native copy sets.
+    pub replication_state: Option<ReplicationState>,
 }
 
 fn yes() -> bool {
@@ -278,6 +287,9 @@ pub fn create_from_template(s: &mut Session, a: CreateFromTemplateArgs) -> Resul
         fields.push((domino_sys::INFOPARSE_TITLE, t));
     }
     db.set_info_fields(&fields)?;
+    if let Some(state) = a.replication_state {
+        db.set_replication_state(state)?;
+    }
     Ok(CreateResult { created: true, info: db.info()? })
 }
 
@@ -298,6 +310,9 @@ pub struct CopyArgs {
     #[serde(default = "yes")]
     pub copy_acl: bool,
     pub title: Option<String>,
+    /// Replication state of the new copy (the source is not changed): `enabled`, `disabled`
+    /// (temporarily) or `never`. Omit to keep what the native copy sets.
+    pub replication_state: Option<ReplicationState>,
 }
 
 pub fn copy(s: &mut Session, a: CopyArgs) -> Result<CreateResult> {
@@ -327,6 +342,9 @@ pub fn copy(s: &mut Session, a: CopyArgs) -> Result<CreateResult> {
     }
     if let Some(t) = &a.title {
         db.set_info_fields(&[(domino_sys::INFOPARSE_TITLE, t)])?;
+    }
+    if let Some(state) = a.replication_state {
+        db.set_replication_state(state)?;
     }
     Ok(CreateResult { created: true, info: db.info()? })
 }
@@ -376,6 +394,10 @@ pub struct UpdateArgs {
     pub inherit_template: Option<String>,
     /// Disable (true) or enable (false) scheduled background agents.
     pub disable_background_agents: Option<bool>,
+    /// Replication state of this replica: `enabled`, `disabled` (temporarily, as in the Notes
+    /// replication settings) or `never` (the Notes client cannot undo this one). Other replicas
+    /// are not changed.
+    pub replication_state: Option<ReplicationState>,
 }
 
 pub fn update(s: &mut Session, a: UpdateArgs) -> Result<DatabaseInfo> {
@@ -393,7 +415,7 @@ pub fn update(s: &mut Session, a: UpdateArgs) -> Result<DatabaseInfo> {
         if let Some(v) = &a.inherit_template {
             fields.push((domino_sys::INFOPARSE_DESIGN_CLASS, v));
         }
-        if fields.is_empty() && a.disable_background_agents.is_none() {
+        if fields.is_empty() && a.disable_background_agents.is_none() && a.replication_state.is_none() {
             return Err(DominoError::invalid("nothing to change"));
         }
         if !fields.is_empty() {
@@ -402,6 +424,9 @@ pub fn update(s: &mut Session, a: UpdateArgs) -> Result<DatabaseInfo> {
         if let Some(off) = a.disable_background_agents {
             let bit = domino_sys::DBOPTION_NO_BGAGENT;
             db.set_options(if off { bit } else { 0 }, bit)?;
+        }
+        if let Some(state) = a.replication_state {
+            db.set_replication_state(state)?;
         }
         db.info()
     })

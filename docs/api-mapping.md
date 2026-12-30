@@ -31,7 +31,7 @@ keeps running.
 |---|---|
 | all database-scoped tools | `OSPathNetConstruct` (`server!!path`), `NSFDbOpen`, `NSFDbClose` |
 | `database_get_info`, `database_exists` | `NSFDbPathGet`, `NSFDbInfoGet`, `NSFDbInfoParse`, `NSFDbIDGet`, `NSFDbReplicaInfoGet`, `NSFDbModifiedTime`, `NSFDbGetOptions`, `NSFDbSpaceUsage`, `NSFDbIsRemote`, `NSFDbGetMajMinVersion`, `NSFDbMajorMinorVersionGet`, `NSFDbAccessGet` |
-| `database_update` (title, template names, options) | `NSFDbInfoModify`, `NSFDbInfoSet`, `NSFDbSetOptions` |
+| `database_update` (title, template names, options, replication state) | `NSFDbInfoModify`, `NSFDbInfoSet`, `NSFDbSetOptions`, `NSFDbReplicaInfoGet`, `NSFDbReplicaInfoSet` |
 | `database_create` | `NSFDbCreate`, `NSFDbStoreACL`, `NSFDbCreateACLFromTemplate` |
 | `database_create_from_template`, `database_copy` | `NSFDbCreateAndCopy`, then `NSFDbInfoModify`/`NSFDbInfoSet` for the title |
 | `database_delete` | `NSFDbDelete` |

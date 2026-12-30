@@ -162,7 +162,7 @@ No parameters.
 
 **Effect:** read-only · idempotent
 
-Database metadata: title, server, canonical and resolved paths, replica ID, database ID, creation and modification times, allocated size, ODS version, host software version, document count, template and inherited template names, categories, database options, and the effective access of the current identity.
+Database metadata: title, server, canonical and resolved paths, replica ID, replication state (enabled, disabled or never), database ID, creation and modification times, allocated size, ODS version, host software version, document count, template and inherited template names, categories, database options, and the effective access of the current identity.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -202,19 +202,20 @@ Handle cache status for one database (or all cached databases when database_path
 
 **Effect:** write · **Features:** `database_creation`
 
-Creates a new empty database (.nsf or .ntf), local or on a server (server!!path, needs 'create databases' rights there). The ACL gets the current identity as Manager and -Default- at default_access (default no_access); server databases also get LocalDomainServers as Manager.
+Creates a new empty database (.nsf or .ntf), local or on a server (server!!path, needs 'create databases' rights there). The ACL gets the current identity as Manager and -Default- at default_access (default no_access); server databases also get LocalDomainServers as Manager. replication_state sets whether it replicates.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `database_path` | string | yes | Path of the new database (`.nsf` or `.ntf`), local or `server!!path`. |
 | `default_access` | string |  | Access level of `-Default-` (default `no_access`). |
+| `replication_state` | `enabled`, `disabled`, `never` |  | Replication state of the new database: `enabled` (default), `disabled` (temporarily) or `never`. |
 | `title` | string |  |  |
 
 ### database_create_from_template
 
 **Effect:** write · **Features:** `database_creation`
 
-Creates a new database from a template (NSFDbCreateAndCopy): copies design and, by default, the template's documents; builds the ACL from the template ACL with the current identity as Manager; sets design inheritance from the template's master template name unless inherit_design=false.
+Creates a new database from a template (NSFDbCreateAndCopy): copies design and, by default, the template's documents; builds the ACL from the template ACL with the current identity as Manager; sets design inheritance from the template's master template name unless inherit_design=false. replication_state sets whether the new database replicates.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -222,6 +223,7 @@ Creates a new database from a template (NSFDbCreateAndCopy): copies design and, 
 | `default_access` | string |  | `-Default-` access when the template ACL does not define one (default `no_access`). |
 | `include_documents` | boolean |  | Copy the template's documents too (default true, as Notes does). |
 | `inherit_design` | boolean |  | Inherit future design changes from the template (default true). |
+| `replication_state` | `enabled`, `disabled`, `never` |  | Replication state of the new database: `enabled`, `disabled` (temporarily) or `never`. Omit to keep what the native copy sets. |
 | `template_path` | string | yes | Template database (`.ntf` or any database), local or `server!!path`. |
 | `title` | string |  |  |
 
@@ -229,7 +231,7 @@ Creates a new database from a template (NSFDbCreateAndCopy): copies design and, 
 
 **Effect:** write · **Features:** `database_creation`
 
-Copies a database to a new path (new copy, or a replica with replica=true), optionally without documents or without the source ACL.
+Copies a database to a new path (new copy, or a replica with replica=true), optionally without documents or without the source ACL. replication_state sets whether the new copy replicates.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -238,6 +240,7 @@ Copies a database to a new path (new copy, or a replica with replica=true), opti
 | `destination_path` | string | yes | Path of the new copy. |
 | `include_documents` | boolean |  | Copy documents as well as design (default true). |
 | `replica` | boolean |  | Create a replica (same replica ID) instead of a new copy. Default: `false`. |
+| `replication_state` | `enabled`, `disabled`, `never` |  | Replication state of the new copy (the source is not changed): `enabled`, `disabled` (temporarily) or `never`. Omit to keep what the native copy sets. |
 | `title` | string |  |  |
 
 ### database_delete
@@ -255,7 +258,7 @@ Permanently deletes a database file (NSFDbDelete). Closes the cached handle firs
 
 **Effect:** write · **Features:** `design_writes`
 
-Changes database properties: title, categories, master template name, inherited template name, and whether scheduled background agents are disabled.
+Changes database properties: title, categories, master template name, inherited template name, whether scheduled background agents are disabled, and the replication state (enabled, disabled or never). Returns the database metadata after the change, as database_get_info does.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -263,6 +266,7 @@ Changes database properties: title, categories, master template name, inherited 
 | `database_path` | string | yes |  |
 | `disable_background_agents` | boolean |  | Disable (true) or enable (false) scheduled background agents. |
 | `inherit_template` | string |  | Template this database inherits its design from; empty string stops inheritance. |
+| `replication_state` | `enabled`, `disabled`, `never` |  | Replication state of this replica: `enabled`, `disabled` (temporarily, as in the Notes replication settings) or `never` (the Notes client cannot undo this one). Other replicas are not changed. |
 | `template_name` | string |  | Master template name of this database (makes it a template other databases inherit from); empty string clears it. |
 | `title` | string |  |  |
 

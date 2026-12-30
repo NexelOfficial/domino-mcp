@@ -6,8 +6,8 @@ pub fn register(r: &mut Registry) {
     r.add(
         "database_get_info",
         Effect::ReadOnly,
-        "Database metadata: title, server, canonical and resolved paths, replica ID, database ID, creation and \
-         modification times, allocated size, ODS version, host software version, document count, template and \
+        "Database metadata: title, server, canonical and resolved paths, replica ID, replication state \
+         (enabled, disabled or never), database ID, creation and modification times, allocated size, ODS version, host software version, document count, template and \
          inherited template names, categories, database options, and the effective access of the current identity.",
         ops::get_info,
     );
@@ -41,7 +41,8 @@ pub fn register_admin(r: &mut Registry) {
         Effect::Write,
         "Creates a new empty database (.nsf or .ntf), local or on a server (server!!path, needs 'create databases' \
          rights there). The ACL gets the current identity as Manager and -Default- at default_access (default \
-         no_access); server databases also get LocalDomainServers as Manager.",
+         no_access); server databases also get LocalDomainServers as Manager. replication_state sets whether it \
+         replicates.",
         ops::create,
     )
     .feature(Feature::DatabaseCreation);
@@ -50,7 +51,8 @@ pub fn register_admin(r: &mut Registry) {
         Effect::Write,
         "Creates a new database from a template (NSFDbCreateAndCopy): copies design and, by default, the template's \
          documents; builds the ACL from the template ACL with the current identity as Manager; sets design \
-         inheritance from the template's master template name unless inherit_design=false.",
+         inheritance from the template's master template name unless inherit_design=false. \
+         replication_state sets whether the new database replicates.",
         ops::create_from_template,
     )
     .feature(Feature::DatabaseCreation);
@@ -58,7 +60,7 @@ pub fn register_admin(r: &mut Registry) {
         "database_copy",
         Effect::Write,
         "Copies a database to a new path (new copy, or a replica with replica=true), optionally without documents \
-         or without the source ACL.",
+         or without the source ACL. replication_state sets whether the new copy replicates.",
         ops::copy,
     )
     .feature(Feature::DatabaseCreation);
@@ -73,8 +75,9 @@ pub fn register_admin(r: &mut Registry) {
     r.add(
         "database_update",
         Effect::Write,
-        "Changes database properties: title, categories, master template name, inherited template name, and whether \
-         scheduled background agents are disabled.",
+        "Changes database properties: title, categories, master template name, inherited template name, whether \
+         scheduled background agents are disabled, and the replication state (enabled, disabled or never). Returns \
+         the database metadata after the change, as database_get_info does.",
         ops::update,
     )
     .feature(Feature::DesignWrites);

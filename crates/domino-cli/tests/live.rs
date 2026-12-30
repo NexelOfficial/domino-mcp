@@ -202,6 +202,29 @@ fn live_end_to_end() {
     let db = slash(&dir.join("live.nsf"));
     c.ok("database_create", json!({ "database_path": db, "title": "domino-mcp live test" }));
 
+    // Replication state: reported, changed without touching the replica ID, and set on a new copy.
+    let before = c.ok("database_get_info", json!({ "database_path": db }));
+    assert_eq!(before["replication_state"], "enabled");
+    for state in ["disabled", "never", "enabled"] {
+        let updated = c.ok("database_update", json!({ "database_path": db, "replication_state": state }));
+        assert_eq!(updated["replication_state"], state);
+        // Read again through a new handle.
+        c.ok("database_close", json!({ "database_path": db }));
+        let info = c.ok("database_get_info", json!({ "database_path": db }));
+        assert_eq!(info["replication_state"], state);
+        assert_eq!(info["replica_id"], before["replica_id"]);
+        assert_eq!(info["title"], before["title"]);
+    }
+    let copy = slash(&dir.join("replica.nsf"));
+    let copied = c.ok(
+        "database_copy",
+        json!({ "database_path": db, "destination_path": copy, "replica": true, "replication_state": "disabled" }),
+    );
+    assert_eq!(copied["info"]["replication_state"], "disabled");
+    assert_eq!(copied["info"]["replica_id"], before["replica_id"]);
+    assert_eq!(c.ok("database_get_info", json!({ "database_path": db }))["replication_state"], "enabled");
+    c.ok("database_delete", json!({ "database_path": copy, "confirm": true }));
+
     // Design from the fixtures; the library first, because the form uses it.
     for (design_type, file) in [
         ("script_library", "scriptlibrary-contactutils.dxl"),
