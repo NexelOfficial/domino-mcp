@@ -38,7 +38,7 @@ curl -fsSL https://nexelofficial.github.io/domino-mcp/install.sh | sh
 ```
 
 This does the same, and installs to `/usr/local/bin` as root or `~/.local/bin` otherwise. Pass
-options after `sh -s --`, for example `| sh -s -- --version v0.2.0 --add-to-claude`. They are
+options after `sh -s --`, for example `| sh -s -- --version v0.2.1 --add-to-claude`. They are
 `--version`, `--install-dir`, `--no-path`, `--add-to-claude`, `--skip-doctor` and
 `--archive <tar.gz>`. A Linux machine needs [some setup](installation.md#linux) first.
 

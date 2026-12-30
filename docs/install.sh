@@ -5,7 +5,7 @@
 #
 # With options:
 #
-#   curl -fsSL https://nexelofficial.github.io/domino-mcp/install.sh | sh -s -- --version v0.2.0 --add-to-claude
+#   curl -fsSL https://nexelofficial.github.io/domino-mcp/install.sh | sh -s -- --version v0.2.1 --add-to-claude
 #
 # Downloads a release from GitHub, verifies its SHA-256 checksum, installs domino-mcp and runs
 # `domino-mcp doctor`. It installs no HCL component: domino-mcp uses the Domino server

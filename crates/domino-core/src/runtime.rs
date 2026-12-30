@@ -295,10 +295,16 @@ fn open_library(loc: &RuntimeLocation) -> Result<libloading::Library> {
     })
 }
 
-/// Directories below the program directory that hold the runtime's message files on Unix.
+/// The program directory, and the directories below it that hold the runtime's message files on
+/// Unix. The installer names those after its locale: `res/C`, `res/C.UTF-8`, `res/en_US`.
 #[cfg(unix)]
 fn resource_dirs(program_dir: &Path) -> Vec<PathBuf> {
-    vec![program_dir.to_path_buf(), program_dir.join("res").join("C")]
+    let mut found: Vec<PathBuf> = std::fs::read_dir(program_dir.join("res"))
+        .map(|entries| entries.flatten().map(|e| e.path()).filter(|d| d.join("strings.res").is_file()).collect())
+        .unwrap_or_default();
+    found.sort();
+    found.insert(0, program_dir.to_path_buf());
+    found
 }
 
 /// Restarts this program with the environment a Unix Domino runtime needs, when it is missing:
@@ -347,7 +353,7 @@ fn check_message_files(program_dir: &Path) -> Result<()> {
     Err(DominoError::new(
         ErrorCode::RuntimeInitializationFailed,
         format!(
-            "strings.res was not found in {}/res/C or on PATH; the Domino installation is incomplete",
+            "strings.res was not found below {}/res or on PATH; the Domino installation is incomplete",
             program_dir.display()
         ),
     ))
@@ -651,5 +657,19 @@ mod tests {
         assert!(read_password(&path).is_err());
         std::fs::remove_file(&path).unwrap();
         assert!(read_password(&path).is_err());
+    }
+
+    #[test]
+    fn message_files_of_any_locale() {
+        let dir = std::env::temp_dir().join(format!("domino-mcp-res-{}", std::process::id()));
+        assert_eq!(resource_dirs(&dir), [dir.clone()]);
+        for locale in ["empty", "C.UTF-8", "C"] {
+            std::fs::create_dir_all(dir.join("res").join(locale)).unwrap();
+        }
+        for locale in ["C.UTF-8", "C"] {
+            std::fs::write(dir.join("res").join(locale).join("strings.res"), "").unwrap();
+        }
+        assert_eq!(resource_dirs(&dir), [dir.clone(), dir.join("res/C"), dir.join("res/C.UTF-8")]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

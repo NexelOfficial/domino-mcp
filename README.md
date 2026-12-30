@@ -18,14 +18,14 @@ Documentation: <https://nexelofficial.github.io/domino-mcp/>
 
 ## Status
 
-Version 0.2, Windows x64 and Linux x64. Verified on Windows against Notes 14.5.1. The minimum supported runtime is 12.0.2,
+Version 0.2, Windows x64 and Linux x64. Verified on Windows against Notes 14.5.1 and on Linux against Domino 12.0.2. The minimum supported runtime is 12.0.2,
 and optional C API functions are detected at load time.
 
 | Area | State |
 |---|---|
 | Local databases | Verified against a live runtime, on scratch databases. |
-| Remote databases (`server!!path`) | Implemented; not yet verified against a server. |
-| Linux x64 | Builds, and loads the 14.5.1 runtime library. Not yet verified against a complete Domino installation. |
+| Remote databases (`server!!path`) | Reading is verified against servers; changes are not yet. |
+| Linux x64 | Verified against a Domino 12.0.2 server installation, on scratch databases. |
 | XPages compilation, Java compilation | Not available through the C API. XSP and Java source can be read and written, and responses say the generated classes were not rebuilt. |
 
 The [capability matrix](docs/design-elements.md#capability-matrix) shows, for each design type

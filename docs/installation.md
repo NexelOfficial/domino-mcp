@@ -6,8 +6,8 @@
   same machine: a notes.ini, a data directory and a Notes ID that opens without a dialog (see
   [Authentication](#authentication)). domino-mcp uses this installation's runtime library,
   identity and connection settings. It does not include or install any HCL component.
-- **Windows x64 or Linux x64.** Linux has not been verified against a complete Domino
-  installation yet; see [compatibility.md](compatibility.md).
+- **Windows x64 or Linux x64.** See [compatibility.md](compatibility.md) for what was
+  tested on each.
 - **To build from source:** Rust 1.85 or later (on Windows with the MSVC toolchain,
   `x86_64-pc-windows-msvc`). The bindings to the C API are committed, so a build needs neither
   the C API Toolkit nor LLVM. Both are needed only to regenerate the bindings (see

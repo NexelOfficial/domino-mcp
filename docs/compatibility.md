@@ -6,7 +6,7 @@
 |---|---|
 | Windows x64 (MSVC) with a 64-bit Notes client | Supported. Verified with Notes 14.5.1 on Windows 10. |
 | Windows x64 with a 64-bit Domino server installation | Expected to work (same C API, same discovery rules); not yet verified. |
-| Linux x64 with a Domino server installation | Builds and passes the unit tests on Ubuntu 24.04. It loads the 14.5.1 `libnotes.so` and finds every function it needs. Initialization and everything after it are not yet verified, because that needs a complete installation. Releases need glibc 2.35 (Ubuntu 22.04) or later. |
+| Linux x64 with a Domino server installation | Verified on Ubuntu 24.04 with a Domino 12.0.2 server installation that is neither configured nor running: the unit tests, the full live test on scratch databases, a Notes ID with a password file, and reading databases on remote servers. Releases need glibc 2.35 (Ubuntu 22.04) or later. |
 | 32-bit Notes, ARM, macOS | Not supported. A 32-bit runtime is detected from its file header and reported as `INCOMPATIBLE_RUNTIME_ARCHITECTURE`. |
 
 ## Notes/Domino versions
@@ -101,6 +101,6 @@ scratch databases, and the code compensates for them:
 
 ## Tested and untested
 
-| Tested live (Notes 14.5.1, Windows, scratch databases) | Not yet tested |
+| Tested live (Notes 14.5.1 on Windows and Domino 12.0.2 on Linux, scratch databases) | Not yet tested |
 |---|---|
-| Runtime discovery, initialization, identity, doctor; database create, copy, delete, info, options; ACL read and changes, roles, effective access; documents, items, attachments, rich text as text; formula, DQL and full-text search; views and folders; design list, get, DXL export and import, create, update, rename, copy, delete, snapshots and restore; source read and edit for LotusScript, formulas, JavaScript, XSP, CSS and file resources; form and view structure editing; LotusScript and formula compilation; signing; agents (info, enable, disable, compile, run); application analysis, validation, field usage, dependency graph; source export, diff, preview and import; resource creation; idle closing of database handles (with a 2-second timeout; the same code path serves the 300-second default); the MCP STDIO protocol end to end (`crates/domino-cli/tests/live.rs`) | Remote (`server!!path`) databases; a Domino server installation as the runtime; Linux; runtimes older than 14.5 (12.0.2 to 14.0); password-protected IDs that do not share their password |
+| Runtime discovery, initialization, identity, doctor; database create, copy, delete, info, options; ACL read and changes, roles, effective access; documents, items, attachments, rich text as text; formula, DQL and full-text search; views and folders; design list, get, DXL export and import, create, update, rename, copy, delete, snapshots and restore; source read and edit for LotusScript, formulas, JavaScript, XSP, CSS and file resources; form and view structure editing; LotusScript and formula compilation; signing; agents (info, enable, disable, compile, run); application analysis, validation, field usage, dependency graph; source export, diff, preview and import; resource creation; idle closing of database handles (with a 2-second timeout; the same code path serves the 300-second default); the MCP STDIO protocol end to end (`crates/domino-cli/tests/live.rs`) | Changes to remote (`server!!path`) databases (reading them is tested); a Domino server installation as the runtime on Windows; 14.0 |

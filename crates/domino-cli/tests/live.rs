@@ -10,6 +10,9 @@
 //! ```text
 //! DOMINO_MCP_LIVE_TESTS=1 cargo test -p domino-cli --test live -- --nocapture
 //! ```
+//!
+//! On Linux, or for an ID with a password, `DOMINO_MCP_LIVE_NOTES_INI` and
+//! `DOMINO_MCP_LIVE_PASSWORD_FILE` set `[domino] notes_ini` and `password_file`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -158,7 +161,7 @@ impl Drop for Client {
 }
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/dxl")
+    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("fixtures/dxl")
 }
 
 #[test]
@@ -171,10 +174,14 @@ fn live_end_to_end() {
     let dir = scratch.0.clone();
     let fixtures = std::path::absolute(fixtures()).unwrap();
     let config = dir.join("config.toml");
+    let domino: String = [("notes_ini", "DOMINO_MCP_LIVE_NOTES_INI"), ("password_file", "DOMINO_MCP_LIVE_PASSWORD_FILE")]
+        .iter()
+        .filter_map(|(key, var)| std::env::var(var).ok().map(|value| format!("{key} = '{value}'\n")))
+        .collect();
     std::fs::write(
         &config,
         format!(
-            "[cache]\nidle_timeout_seconds = {IDLE_TIMEOUT_SECONDS}\n\n\
+            "[domino]\n{domino}\n[cache]\nidle_timeout_seconds = {IDLE_TIMEOUT_SECONDS}\n\n\
              [features]\nagent_execution = true\n\n\
              [snapshots]\nenabled = true\ndirectory = '{snap}'\n\n\
              [filesystem]\nallowed_dirs = ['{dir}', '{fx}']\n\n\
