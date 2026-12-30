@@ -32,6 +32,8 @@ pub struct DominoSection {
     pub notes_ini: Option<PathBuf>,
     /// Additional NotesInitExtended arguments.
     pub init_args: Vec<String>,
+    /// File holding the password of the Notes ID (first line).
+    pub password_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -129,6 +131,7 @@ pub fn load(explicit: Option<&Path>) -> Result<LoadedConfig, String> {
             library_dir: file.domino.install_dir.clone(),
             notes_ini: file.domino.notes_ini.clone(),
             init_args: file.domino.init_args.clone(),
+            password_file: file.domino.password_file.clone(),
         },
         idle_timeout: Duration::from_secs(file.cache.idle_timeout_seconds.max(1)),
         max_open_databases: (file.cache.max_open_databases > 0).then_some(file.cache.max_open_databases),

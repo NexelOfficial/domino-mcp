@@ -30,6 +30,7 @@ pub fn detect_symbols(api: &NotesApi) -> Vec<SymbolCapability> {
         OSPathNetConstruct => (true, "remote database paths"),
         OSGetDataDirectory => (true, "data directory"),
         SECKFMUserInfo => (true, "effective identity"),
+        SECKFMSwitchToIDFile => (false, "opening the Notes ID with password_file"),
         NSFDbOpen => (true, "database access"),
         NSFDbClose => (true, "database access"),
         NSFDbInfoGet => (true, "database metadata"),

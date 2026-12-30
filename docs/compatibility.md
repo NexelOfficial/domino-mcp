@@ -6,7 +6,7 @@
 |---|---|
 | Windows x64 (MSVC) with a 64-bit Notes client | Supported. Verified with Notes 14.5.1 on Windows 10. |
 | Windows x64 with a 64-bit Domino server installation | Expected to work (same C API, same discovery rules); not yet verified. |
-| Linux x64 with a Domino server or Notes installation | Planned. The runtime code handles Linux (`libnotes.so`, ELF architecture check, default directories), but the bindings for `x86_64-unknown-linux-gnu` have not been generated yet. A Linux build stops with instructions to run `gen-bindings`. Untested. |
+| Linux x64 with a Domino server installation | Builds and passes the unit tests on Ubuntu 24.04. It loads the 14.5.1 `libnotes.so` and finds every function it needs. Initialization and everything after it are not yet verified, because that needs a complete installation. Releases need glibc 2.35 (Ubuntu 22.04) or later. |
 | 32-bit Notes, ARM, macOS | Not supported. A 32-bit runtime is detected from its file header and reported as `INCOMPATIBLE_RUNTIME_ARCHITECTURE`. |
 
 ## Notes/Domino versions
@@ -37,7 +37,7 @@ configuration. domino-mcp has no network code of its own.
 ## Authentication
 
 The server runs as the identity the local Notes installation is configured for. It never switches
-IDs, reads ID files or handles passwords.
+to another ID, and handles a password only when `[domino] password_file` is set.
 
 - If the Notes client shares its password with other Notes programs, no prompt appears.
 - If it does not, an operation that needs the private key (signing, server sessions) may make the

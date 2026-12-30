@@ -6,10 +6,10 @@
   same machine: a notes.ini, a data directory and a Notes ID that opens without a dialog (see
   [Authentication](#authentication)). domino-mcp uses this installation's runtime library,
   identity and connection settings. It does not include or install any HCL component.
-- **Windows x64.** Linux x64 is planned but not built yet; see
-  [compatibility.md](compatibility.md).
-- **To build from source:** Rust 1.85 or later with the MSVC toolchain
-  (`x86_64-pc-windows-msvc`). The bindings to the C API are committed, so a build needs neither
+- **Windows x64 or Linux x64.** Linux has not been verified against a complete Domino
+  installation yet; see [compatibility.md](compatibility.md).
+- **To build from source:** Rust 1.85 or later (on Windows with the MSVC toolchain,
+  `x86_64-pc-windows-msvc`). The bindings to the C API are committed, so a build needs neither
   the C API Toolkit nor LLVM. Both are needed only to regenerate the bindings (see
   [third_party/README.md](https://github.com/NexelOfficial/domino-mcp/blob/master/third_party/README.md)).
 
@@ -28,13 +28,53 @@ The script downloads the latest release from GitHub, checks its SHA-256 checksum
 [home page](index.md#install). Read the script first if you like: it is
 [docs/install.ps1](https://github.com/NexelOfficial/domino-mcp/blob/master/docs/install.ps1).
 
+On Linux, with the same steps (see [Linux](#linux) for the setup it needs):
+
+```sh
+curl -fsSL https://nexelofficial.github.io/domino-mcp/install.sh | sh
+```
+
+## Linux
+
+HCL has no Notes client for Linux, so domino-mcp uses the libraries of a Domino server
+installation. The server itself does not have to be configured or running. You need:
+
+1. **The Domino server program files**, installed with HCL's installer. The default directory is
+   `/opt/hcl/domino/notes/latest/linux`; set `[domino] install_dir` for another one.
+2. **A data directory and a notes.ini** that belong to the user who runs domino-mcp, and not to a
+   running Domino server. For example `/var/lib/domino-mcp/notes.ini`:
+
+    ```ini
+    [Notes]
+    Directory=/var/lib/domino-mcp
+    KeyFilename=user.id
+    KitType=1
+    TCPIP=TCP, 0, 15, 0
+    Ports=TCPIP
+    ```
+
+3. **A Notes ID** in that data directory. When it has a password, put the password in a file that
+   only this user can read, and point `password_file` at it.
+4. **Server names that resolve.** Without connection documents the runtime finds `Apps01/Acme` by
+   the host name `Apps01`; add it to `/etc/hosts` when DNS does not know it. Port 1352 must be
+   reachable.
+
+```toml
+# ~/.config/domino-mcp/config.toml
+[domino]
+notes_ini = "/var/lib/domino-mcp/notes.ini"
+password_file = "/var/lib/domino-mcp/id-password"
+```
+
+domino-mcp sets `LD_LIBRARY_PATH`, `PATH` and `Notes_ExecDirectory` for the runtime by itself.
+
 ## Build
 
 ```sh
 cargo build --release
 ```
 
-The binary is `target/release/domino-mcp.exe`. Copy it wherever you like. It finds the Notes
+The binary is `target/release/domino-mcp` (`.exe` on Windows). Copy it wherever you like. It finds the Notes
 installation by itself and does not need to sit in the Notes program directory.
 
 Run the unit tests with `cargo test`. They need no Notes runtime.
@@ -116,8 +156,8 @@ closes every open database on exit.
 
 domino-mcp has no login of its own. It runs as the identity the Notes installation is set up for,
 and the C API enforces that identity's rights: ACLs, reader fields, the execution control list,
-server access. domino-mcp never switches IDs, never reads ID files or passwords, and never
-builds names lists to raise privileges.
+server access. domino-mcp uses only the ID named in notes.ini and never builds names lists to
+raise privileges.
 
 Opening local databases normally needs no password. Signing and server sessions need the ID's
 private key:
@@ -126,6 +166,9 @@ private key:
   no prompt appears.
 - Otherwise the runtime may ask for the password. An MCP client cannot show or answer that
   prompt.
+- On a machine where nobody can answer a prompt, `[domino] password_file` names a file with the
+  password on its first line. domino-mcp then opens the ID with it at startup. The password is
+  not logged or returned by any tool. On Linux the file must be closed to other users.
 
 Check once from a terminal with an operation on a server, or by signing an element in a scratch
 database of your own:
@@ -166,6 +209,7 @@ Unknown keys are errors, so typos do not go unnoticed. Settings by section:
 | `install_dir` | discovered | Directory containing `nnotes.dll` / `libnotes.so`. Without it the runtime is searched for in absolute `PATH` entries, the installation registry keys and the default directories, never in the working directory. |
 | `notes_ini` | the installation's | Use another existing, fully set-up notes.ini. It is passed to `NotesInitExtended` and is not modified. |
 | `init_args` | `[]` | Extra `NotesInitExtended` arguments. |
+| `password_file` | none | File whose first line is the password of the Notes ID, for machines where nobody can answer a prompt. |
 
 ### `[cache]`
 

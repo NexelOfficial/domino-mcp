@@ -80,10 +80,10 @@ impl Exporter {
         })
     }
 
-    fn set_int(&self, prop: sys::DXL_EXPORT_PROPERTY, v: i32) -> Result<()> {
+    fn set_int(&self, prop: sys::DXL_EXPORT_PROPERTY, v: sys::DxlEnum) -> Result<()> {
         let mut x = v;
         // SAFETY: enum-valued properties take a pointer to the enum value.
-        check(unsafe { api().DXLSetExporterProperty(self.handle, prop, &mut x as *mut i32 as *mut c_void) }, || {
+        check(unsafe { api().DXLSetExporterProperty(self.handle, prop, &mut x as *mut sys::DxlEnum as *mut c_void) }, || {
             format!("DXLSetExporterProperty({prop})")
         })
     }
@@ -252,10 +252,10 @@ impl Importer {
         })
     }
 
-    fn set_int(&self, prop: sys::DXL_IMPORT_PROPERTY, v: i32) -> Result<()> {
+    fn set_int(&self, prop: sys::DXL_IMPORT_PROPERTY, v: sys::DxlEnum) -> Result<()> {
         let mut x = v;
         // SAFETY: enum-valued properties take a pointer to the enum value.
-        check(unsafe { api().DXLSetImporterProperty(self.handle, prop, &mut x as *mut i32 as *mut c_void) }, || {
+        check(unsafe { api().DXLSetImporterProperty(self.handle, prop, &mut x as *mut sys::DxlEnum as *mut c_void) }, || {
             format!("DXLSetImporterProperty({prop})")
         })
     }

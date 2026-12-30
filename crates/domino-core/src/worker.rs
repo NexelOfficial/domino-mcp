@@ -252,6 +252,7 @@ fn worker_main(config: CoreConfig, rx: Receiver<Msg>, init_tx: SyncSender<Startu
         }
         runtime::initialize(&config.runtime, &loc)?;
         report.initialized = true;
+        runtime::unlock_id(&config.runtime)?;
         match identity::current() {
             Ok(id) => report.identity = Some(id),
             Err(e) => report.identity_error = Some(e),

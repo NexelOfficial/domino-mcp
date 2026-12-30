@@ -70,3 +70,5 @@ pub const RUNTIME_LIBRARY_NAME: &str = "libnotes.so";
 pub type UNID = UNIVERSALNOTEID;
 /// `typedef TIMEDATE DBID;` (nsfdata.h).
 pub type DBID = TIMEDATE;
+/// The integer type of the DXL enums: C enums are signed with MSVC and unsigned on Linux.
+pub type DxlEnum = DXLIMPORTOPTION;

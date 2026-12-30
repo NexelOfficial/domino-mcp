@@ -221,10 +221,11 @@ pub(crate) fn normalize_dir(dir: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 
-/// Joins a manifest-relative path to the root, refusing absolute paths and `..`.
+/// Joins a manifest-relative path to the root, refusing absolute paths and `..`. A colon is
+/// refused everywhere, because it makes a drive path on Windows; `encode_name` never writes one.
 pub(crate) fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     let p = Path::new(rel);
-    if rel.is_empty() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
+    if rel.is_empty() || rel.contains(':') || p.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err(DominoError::invalid(format!("manifest file name '{rel}' must be a relative path without '..'")));
     }
     Ok(root.join(p))

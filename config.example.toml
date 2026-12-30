@@ -10,6 +10,9 @@
 # Select another existing, correctly configured Notes environment.
 # notes_ini = "C:/HCL/Notes/Data/notes.ini"
 # init_args = []
+# For servers where nobody can answer a password prompt: a file whose first line is the password
+# of the Notes ID in notes.ini. On Linux it must be readable by its owner only (chmod 600).
+# password_file = "/etc/domino-mcp/id-password"
 
 [cache]
 idle_timeout_seconds = 300

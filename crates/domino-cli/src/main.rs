@@ -86,7 +86,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match cli.command.unwrap_or(Command::Serve) {
+    let command = cli.command.unwrap_or(Command::Serve);
+    #[cfg(target_os = "linux")]
+    if !matches!(command, Command::Version | Command::Tools { .. } | Command::Docs { .. }) {
+        if let Err(e) = domino_core::runtime::ensure_environment(&loaded.core.runtime) {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match command {
         Command::Serve => serve(loaded, cli.log_level),
         Command::Doctor { json } => {
             init_logging(&loaded.logging, cli.log_level.as_deref().or(Some("warn")));

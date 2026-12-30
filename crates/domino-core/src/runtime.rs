@@ -39,6 +39,9 @@ pub struct RuntimeOptions {
     pub notes_ini: Option<PathBuf>,
     /// Extra NotesInitExtended arguments.
     pub init_args: Vec<String>,
+    /// File holding the password of the configured Notes ID, for machines where nobody can answer
+    /// a password prompt.
+    pub password_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -292,6 +295,64 @@ fn open_library(loc: &RuntimeLocation) -> Result<libloading::Library> {
     })
 }
 
+/// Directories below the program directory that hold the runtime's message files on Unix.
+#[cfg(unix)]
+fn resource_dirs(program_dir: &Path) -> Vec<PathBuf> {
+    vec![program_dir.to_path_buf(), program_dir.join("res").join("C")]
+}
+
+/// Restarts this program with the environment a Unix Domino runtime needs, when it is missing:
+/// the program directory in `LD_LIBRARY_PATH` (read by the dynamic loader only at process
+/// start) and `Notes_ExecDirectory`, and the message files (`strings.res`) on `PATH`. Domino's
+/// own start script sets the same variables. Does nothing when no runtime is found: startup
+/// reports that.
+#[cfg(target_os = "linux")]
+pub fn ensure_environment(opts: &RuntimeOptions) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let failed = |e: String| {
+        DominoError::new(ErrorCode::RuntimeInitializationFailed, format!("cannot prepare the Domino environment: {e}"))
+    };
+    /// The variable with `dirs` in front, or None when it already contains them all.
+    fn extended(var: &str, dirs: &[PathBuf]) -> Option<std::result::Result<std::ffi::OsString, std::env::JoinPathsError>> {
+        let current = std::env::var_os(var).unwrap_or_default();
+        let have: Vec<PathBuf> = std::env::split_paths(&current).filter(|d| !d.as_os_str().is_empty()).collect();
+        let missing: Vec<PathBuf> = dirs.iter().filter(|d| !have.contains(d)).cloned().collect();
+        (!missing.is_empty()).then(|| std::env::join_paths(missing.into_iter().chain(have)))
+    }
+    let Ok(loc) = discover(opts) else { return Ok(()) };
+    let mut changes: Vec<(&str, std::ffi::OsString)> = Vec::new();
+    for (var, dirs) in [("LD_LIBRARY_PATH", vec![loc.program_dir.clone()]), ("PATH", resource_dirs(&loc.program_dir))] {
+        if let Some(value) = extended(var, &dirs) {
+            changes.push((var, value.map_err(|e| failed(e.to_string()))?));
+        }
+    }
+    if std::env::var_os("Notes_ExecDirectory").is_none() {
+        changes.push(("Notes_ExecDirectory", loc.program_dir.clone().into_os_string()));
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| failed(e.to_string()))?;
+    // Only returns when the restart failed.
+    Err(failed(std::process::Command::new(exe).args(std::env::args_os().skip(1)).envs(changes).exec().to_string()))
+}
+
+/// A Unix runtime without its message files does not fail to start: it waits forever.
+#[cfg(unix)]
+fn check_message_files(program_dir: &Path) -> Result<()> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if resource_dirs(program_dir).into_iter().chain(std::env::split_paths(&path)).any(|d| d.join("strings.res").is_file()) {
+        return Ok(());
+    }
+    Err(DominoError::new(
+        ErrorCode::RuntimeInitializationFailed,
+        format!(
+            "strings.res was not found in {}/res/C or on PATH; the Domino installation is incomplete",
+            program_dir.display()
+        ),
+    ))
+}
+
 /// Information gathered right after initialization.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct RuntimeInfo {
@@ -336,6 +397,8 @@ pub fn library_version(path: &Path) -> Option<RuntimeVersion> {
 
 /// Calls `NotesInitExtended`. Must run on the thread that will own all native resources.
 pub fn initialize(opts: &RuntimeOptions, loc: &RuntimeLocation) -> Result<()> {
+    #[cfg(unix)]
+    check_message_files(&loc.program_dir)?;
     let api = api();
     let exe = std::env::current_exe().unwrap_or_else(|_| loc.program_dir.join("domino-mcp"));
     let mut args: Vec<CString> = Vec::new();
@@ -369,6 +432,59 @@ pub fn initialize(opts: &RuntimeOptions, loc: &RuntimeLocation) -> Result<()> {
     Ok(())
 }
 
+/// Reads the ID password from its file: the first line, without the line ending. On Unix the
+/// file must be closed to other users, as SSH requires for private keys.
+fn read_password(path: &Path) -> Result<String> {
+    let failed = |why: String| {
+        DominoError::new(ErrorCode::AuthenticationRequired, format!("password_file {}: {why}", path.display()))
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path).map_err(|e| failed(e.to_string()))?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(failed("other users can access it; run chmod 600 on it".into()));
+        }
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| failed(e.to_string()))?;
+    let password = text.lines().next().unwrap_or_default();
+    if password.is_empty() {
+        return Err(failed("the first line is empty".into()));
+    }
+    Ok(password.to_string())
+}
+
+/// Unlocks the ID named by `KeyFilename` in notes.ini with the password from `password_file`
+/// (`SECKFMSwitchToIDFile`). notes.ini is not changed. Does nothing without a password file.
+pub fn unlock_id(opts: &RuntimeOptions) -> Result<()> {
+    let Some(file) = &opts.password_file else { return Ok(()) };
+    let password = read_password(file)?;
+    let id = environment_string("KeyFilename").ok_or_else(|| {
+        DominoError::new(ErrorCode::AuthenticationRequired, "password_file is set, but notes.ini has no KeyFilename")
+    })?;
+    // KeyFilename may be relative to the data directory.
+    let id = match data_directory() {
+        Some(data) if !Path::new(&id).is_absolute() => Path::new(&data).join(&id).display().to_string(),
+        _ => id,
+    };
+    let mut id_z = crate::lmbcs::to_lmbcs_z(&id);
+    let mut password_z = crate::lmbcs::to_lmbcs_z(&password);
+    let mut user = vec![0u8; domino_sys::MAXUSERNAME as usize + 1];
+    // SAFETY: NUL-terminated inputs and an output buffer of the size passed with it.
+    let status = unsafe {
+        api().SECKFMSwitchToIDFile(
+            id_z.as_mut_ptr() as *mut _,
+            password_z.as_mut_ptr() as *mut _,
+            user.as_mut_ptr() as *mut _,
+            domino_sys::MAXUSERNAME as u16,
+            domino_sys::fKFM_switchid_DontSetEnvVar as _,
+            std::ptr::null_mut(),
+        )
+    };
+    password_z.fill(0);
+    crate::error::check(status, || format!("cannot open the Notes ID {id} with password_file"))
+}
+
 /// Calls `NotesTerm`. Call only after every native resource has been released.
 pub fn terminate() {
     if let Some(api) = try_api() {
@@ -390,7 +506,8 @@ pub fn status_message(status: u16) -> Option<String> {
     }
     let mut buf = [0u8; 512];
     // SAFETY: buffer length passed matches the buffer; a NULL module selects the Notes strings.
-    let len = unsafe { api.OSLoadString(std::ptr::null_mut(), code, buf.as_mut_ptr() as *mut _, (buf.len() - 1) as u16) };
+    // HMODULE is a pointer on Windows and an integer on Linux.
+    let len = unsafe { api.OSLoadString(0 as _, code, buf.as_mut_ptr() as *mut _, (buf.len() - 1) as u16) };
     if len == 0 {
         return None;
     }
@@ -511,5 +628,28 @@ mod win {
                 build,
             })
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn password_file() {
+        let path = std::env::temp_dir().join(format!("domino-mcp-password-{}", std::process::id()));
+        let write = |text: &str, mode: u32| {
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        write("ge heim\r\nsecond line\n", 0o600);
+        assert_eq!(read_password(&path).unwrap(), "ge heim");
+        write("geheim", 0o640);
+        assert!(read_password(&path).unwrap_err().message.contains("chmod 600"));
+        write("\n", 0o600);
+        assert!(read_password(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(read_password(&path).is_err());
     }
 }
